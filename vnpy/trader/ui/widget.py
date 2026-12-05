@@ -1289,12 +1289,21 @@ class GlobalDialog(QtWidgets.QDialog):
             form: QtWidgets.QFormLayout = QtWidgets.QFormLayout()
 
             for field_name, (field_value, field_type) in group_settings.items():
-                # Use combo box for language setting
+                # Use combo box for language and boolean settings
                 widget: QtWidgets.QComboBox | QtWidgets.QLineEdit
                 if field_name == "language":
                     widget = QtWidgets.QComboBox()
                     widget.addItem("zh_CN - 中文", "zh_CN")
                     widget.addItem("en_US - English", "en_US")
+
+                    # Set current value
+                    current_index = widget.findData(field_value)
+                    if current_index >= 0:
+                        widget.setCurrentIndex(current_index)
+                elif field_type is bool:
+                    widget = QtWidgets.QComboBox()
+                    widget.addItem("True", True)
+                    widget.addItem("False", False)
 
                     # Set current value
                     current_index = widget.findData(field_value)
@@ -1375,19 +1384,19 @@ class GlobalDialog(QtWidgets.QDialog):
         for field_name, tp in self.widgets.items():
             widget, field_type = tp
 
-            # Handle QComboBox for language setting
+            # Handle QComboBox for language and boolean settings
             if isinstance(widget, QtWidgets.QComboBox):
-                value_text = widget.currentData()
+                value = widget.currentData()
             else:
-                value_text = widget.text()
+                value = widget.text()
 
             if field_type is bool:
-                if value_text == "True":
-                    field_value = True
+                if isinstance(value, bool):
+                    field_value = value
                 else:
-                    field_value = False
+                    field_value = value == "True"
             else:
-                field_value = field_type(value_text)
+                field_value = field_type(value)
 
             settings[field_name] = field_value
 
