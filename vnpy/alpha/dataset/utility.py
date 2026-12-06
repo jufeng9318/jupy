@@ -231,7 +231,7 @@ def calculate_by_expression(df: pl.DataFrame, expression: str) -> pl.DataFrame:
     )
     from .math_function import (              # noqa
         less, greater, log, abs,
-        sign, pow1, pow2,
+        sign, cast_to_int, pow1, pow2,
         quesval, quesval2
     )
 

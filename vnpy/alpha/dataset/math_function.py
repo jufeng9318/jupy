@@ -118,6 +118,18 @@ def quesval2(threshold: DataProxy, feature1: DataProxy, feature2: DataProxy | fl
     return DataProxy(df)
 
 
+def cast_to_int(feature: DataProxy) -> DataProxy:
+    """Cast the feature to integer, replacing NaN with 0"""
+    df: pl.DataFrame = feature.df.with_columns(
+        pl.col("data")
+        .fill_nan(None)
+        .fill_null(0)
+        .cast(pl.Int32)
+        .alias("data")
+    )
+    return DataProxy(df)
+
+
 def pow1(base: DataProxy, exponent: float) -> DataProxy:
     """Safe power operation for DataProxy (handles negative base values)"""
     df: pl.DataFrame = base.df.with_columns(

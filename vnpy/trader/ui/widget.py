@@ -81,6 +81,7 @@ class BaseCell(QtWidgets.QTableWidgetItem):
         self._data = data
 
         self.setText(self._text)
+        self.setData(QtCore.Qt.ItemDataRole.UserRole, data)
 
     def get_data(self) -> Any:
         """

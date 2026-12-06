@@ -1,0 +1,603 @@
+"""
+Strategy management engine.
+
+Provides strategy registration, dynamic loading, source reloading and
+backtest dispatch for alpha style strategies.
+"""
+
+import ast
+import sys
+import json
+import importlib
+import inspect
+from pathlib import Path
+from typing import Any, cast
+from datetime import datetime
+from collections.abc import Callable
+from functools import partial
+
+import polars as pl
+
+from vnpy.trader.engine import BaseEngine, MainEngine
+from vnpy.event import EventEngine
+from vnpy.trader.constant import Interval
+from vnpy.trader.utility import get_folder_path
+from vnpy.trader.optimize import OptimizationSetting, run_bf_optimization, run_ga_optimization
+
+from vnpy.alpha.lab import AlphaLab
+from vnpy.alpha.strategy import BacktestingEngine
+from vnpy.alpha.strategy.template import AlphaStrategy
+
+from .recorder import BacktestRecorder
+
+
+STRATEGY_FILENAME: str = "strategies.json"
+STRATEGY_DIR_NAME: str = "strategies"
+
+
+class StrategyError(Exception):
+    """
+    Raised when a strategy operation fails.
+    """
+
+
+class StrategyManagerEngine(BaseEngine):
+    """
+    Manages alpha strategies and backtest runs.
+    """
+
+    def __init__(self, main_engine: MainEngine, event_engine: EventEngine) -> None:
+        """
+        Constructor.
+        """
+        super().__init__(main_engine, event_engine, "strategy_manager")
+
+        self.base_path: Path = get_folder_path("strategy_manager")
+        self.strategy_dir: Path = self.base_path.joinpath(STRATEGY_DIR_NAME)
+        self.strategy_dir.mkdir(parents=True, exist_ok=True)
+
+        self.setting_path: Path = self.base_path.joinpath(STRATEGY_FILENAME)
+        self.recorder: BacktestRecorder = BacktestRecorder(self.base_path)
+
+        self.strategies: dict[str, dict] = {}
+        self.load_setting()
+
+    # ------------------------------------------------------------------
+    # Strategy registry
+    # ------------------------------------------------------------------
+
+    def load_setting(self) -> None:
+        """
+        Load the strategy registry from disk.
+        """
+        if not self.setting_path.exists():
+            self.strategies = {}
+            return
+
+        try:
+            with open(self.setting_path, encoding="UTF-8") as f:
+                data: Any = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            data = {}
+
+        self.strategies = data if isinstance(data, dict) else {}
+
+    def save_setting(self) -> None:
+        """
+        Save the strategy registry to disk.
+        """
+        from .recorder import write_json
+
+        write_json(self.setting_path, self.strategies)
+
+    def get_strategy_names(self) -> list[str]:
+        """
+        Return all registered strategy names.
+        """
+        return list(self.strategies.keys())
+
+    def get_strategy(self, name: str) -> dict | None:
+        """
+        Return the registry entry of a strategy.
+        """
+        return self.strategies.get(name, None)
+
+    def register_strategy(
+        self,
+        name: str,
+        module_name: str,
+        class_name: str,
+        file_path: str = "",
+        setting: dict | None = None
+    ) -> dict:
+        """
+        Register a strategy into the registry.
+        """
+        if name in self.strategies:
+            raise StrategyError(f"策略{name}已存在")
+
+        entry: dict = {
+            "name": name,
+            "module_name": module_name,
+            "class_name": class_name,
+            "file_path": file_path,
+            "setting": setting or {},
+        }
+
+        self.strategies[name] = entry
+        self.save_setting()
+
+        return entry
+
+    def unregister_strategy(self, name: str) -> None:
+        """
+        Remove a strategy from the registry.
+        """
+        if name not in self.strategies:
+            raise StrategyError(f"策略{name}不存在")
+
+        del self.strategies[name]
+        self.save_setting()
+
+    def update_strategy_setting(self, name: str, setting: dict) -> None:
+        """
+        Update the default parameter setting of a strategy.
+        """
+        if name not in self.strategies:
+            raise StrategyError(f"策略{name}不存在")
+
+        self.strategies[name]["setting"] = setting
+        self.save_setting()
+
+    # ------------------------------------------------------------------
+    # Source file handling
+    # ------------------------------------------------------------------
+
+    def get_strategy_file(self, name: str) -> Path:
+        """
+        Return the source file path of a strategy.
+        """
+        entry: dict | None = self.strategies.get(name, None)
+
+        if not entry:
+            raise StrategyError(f"策略{name}不存在")
+
+        file_path: str = entry.get("file_path", "")
+
+        if not file_path:
+            raise StrategyError(f"策略{name}没有关联的源文件")
+
+        return Path(file_path)
+
+    def read_source(self, name: str) -> str:
+        """
+        Read the source code of a strategy.
+        """
+        path: Path = self.get_strategy_file(name)
+
+        if not path.exists():
+            raise StrategyError(f"策略文件不存在：{path}")
+
+        with open(path, encoding="UTF-8") as f:
+            return f.read()
+
+    def write_source(self, name: str, source: str) -> None:
+        """
+        Write the source code of a strategy after a syntax check.
+        """
+        path: Path = self.get_strategy_file(name)
+        self.check_syntax(source, path.name)
+
+        with open(path, mode="w+", encoding="UTF-8") as f:
+            f.write(source)
+
+    def check_syntax(self, source: str, filename: str = "strategy.py") -> None:
+        """
+        Check the syntax of source code and raise on error.
+        """
+        try:
+            ast.parse(source, filename=filename)
+        except SyntaxError as e:
+            raise StrategyError(
+                f"语法错误 第{e.lineno}行：{e.msg}"
+            ) from e
+
+    def create_strategy_file(self, name: str, source: str) -> Path:
+        """
+        Create a new strategy source file under the strategy folder.
+        """
+        file_name: str = f"{name}.py"
+        path: Path = self.strategy_dir.joinpath(file_name)
+
+        if path.exists():
+            raise StrategyError(f"策略文件已存在：{path}")
+
+        self.check_syntax(source, file_name)
+
+        with open(path, mode="w+", encoding="UTF-8") as f:
+            f.write(source)
+
+        return path
+
+    # ------------------------------------------------------------------
+    # Dynamic loading
+    # ------------------------------------------------------------------
+
+    def load_strategy_class(self, name: str) -> type[AlphaStrategy]:
+        """
+        Load the class object of a registered strategy.
+        """
+        entry: dict | None = self.strategies.get(name, None)
+
+        if not entry:
+            raise StrategyError(f"策略{name}不存在")
+
+        module_name: str = entry.get("module_name", "")
+        class_name: str = entry.get("class_name", "")
+
+        if not module_name or not class_name:
+            raise StrategyError(f"策略{name}缺少模块名或类名")
+
+        if str(self.strategy_dir) not in sys.path:
+            sys.path.append(str(self.strategy_dir))
+
+        try:
+            module = importlib.import_module(module_name)
+        except ImportError as e:
+            raise StrategyError(f"导入模块{module_name}失败：{e}") from e
+
+        # Reload to pick up the latest source code
+        module = importlib.reload(module)
+
+        if not hasattr(module, class_name):
+            raise StrategyError(f"模块{module_name}中不存在类{class_name}")
+
+        cls = getattr(module, class_name)
+
+        if not (inspect.isclass(cls) and issubclass(cls, AlphaStrategy)):
+            raise StrategyError(f"{class_name}不是AlphaStrategy的子类")
+
+        return cls
+
+    def reload_strategy(self, name: str) -> type[AlphaStrategy]:
+        """
+        Reload the source code of a strategy and return its class.
+        """
+        return self.load_strategy_class(name)
+
+    def get_strategy_parameters(self, name: str) -> dict[str, Any]:
+        """
+        Reflect the editable parameters of a strategy class.
+
+        Only class level attributes with a plain scalar type are treated
+        as editable parameters.
+        """
+        cls: type[AlphaStrategy] = self.load_strategy_class(name)
+
+        parameters: dict[str, Any] = {}
+
+        for key, value in vars(cls).items():
+            if key.startswith("_"):
+                continue
+
+            if isinstance(value, bool):
+                parameters[key] = {"type": "bool", "default": value}
+            elif isinstance(value, int):
+                parameters[key] = {"type": "int", "default": value}
+            elif isinstance(value, float):
+                parameters[key] = {"type": "float", "default": value}
+            elif isinstance(value, str):
+                parameters[key] = {"type": "str", "default": value}
+
+        return parameters
+
+    def validate_setting(self, name: str, setting: dict) -> None:
+        """
+        Validate a parameter setting against the strategy class.
+
+        The alpha strategy template silently drops unknown parameters, so
+        unknown keys are reported here instead of being ignored.
+        """
+        cls: type[AlphaStrategy] = self.load_strategy_class(name)
+
+        unknown: list[str] = []
+
+        for key in setting:
+            if not hasattr(cls, key):
+                unknown.append(key)
+
+        if unknown:
+            raise StrategyError(
+                f"策略{name}不支持以下参数：{', '.join(unknown)}"
+            )
+
+    # ------------------------------------------------------------------
+    # Backtest
+    # ------------------------------------------------------------------
+
+    def run_backtest(
+        self,
+        name: str,
+        lab_path: str,
+        vt_symbols: list[str],
+        interval: Interval,
+        start: datetime,
+        end: datetime,
+        signal_name: str = "",
+        setting: dict | None = None,
+        capital: int = 1_000_000,
+        risk_free: float = 0,
+        annual_days: int = 240,
+        benchmark_symbol: str = "",
+        on_progress: Callable[[int, str], None] | None = None,
+        should_stop: Callable[[], bool] | None = None
+    ) -> dict:
+        """
+        Run a backtest and record the result.
+        """
+        cls: type[AlphaStrategy] = self.load_strategy_class(name)
+
+        merged_setting: dict = dict(self.strategies[name].get("setting", {}))
+        merged_setting.update(setting or {})
+
+        self.validate_setting(name, merged_setting)
+
+        lab: AlphaLab = AlphaLab(lab_path)
+
+        signal_df = pl.DataFrame(
+            schema={
+                "datetime": pl.Datetime,
+                "vt_symbol": pl.Utf8,
+                "signal": pl.Float64
+            }
+        )
+
+        if signal_name:
+            loaded = lab.load_signal(signal_name)
+
+            if loaded is None:
+                raise StrategyError(f"找不到信号文件：{signal_name}")
+
+            signal_df = loaded
+
+        engine = BacktestingEngine(lab)
+
+        engine.set_parameters(
+            vt_symbols=vt_symbols,
+            interval=interval,
+            start=start,
+            end=end,
+            capital=capital,
+            risk_free=risk_free,
+            annual_days=annual_days
+        )
+
+        engine.add_strategy(cls, merged_setting, signal_df)
+
+        # Hook progress reporting and cancellation into the engine
+        engine.on_progress = on_progress
+        engine.should_stop = should_stop
+
+        meta: dict = {
+            "strategy_name": name,
+            "strategy_class": cls.__name__,
+            "lab_path": str(lab_path),
+            "signal_name": signal_name,
+            "vt_symbols": list(vt_symbols),
+            "interval": interval.value if isinstance(interval, Interval) else str(interval),
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "capital": capital,
+            "risk_free": risk_free,
+            "annual_days": annual_days,
+            "setting": merged_setting,
+            "benchmark_symbol": benchmark_symbol,
+        }
+
+        def task() -> tuple[dict, Any, list, list]:
+            engine.load_data()
+            engine.run_backtesting()
+
+            if engine.stop_requested():
+                raise StrategyError("回测已被用户取消")
+
+            engine.calculate_result()
+            stats: dict = engine.calculate_statistics()
+
+            if on_progress:
+                on_progress(100, "回测完成")
+
+            return (
+                stats,
+                engine.daily_df,
+                engine.get_all_orders(),
+                engine.get_all_trades()
+            )
+
+        from .recorder import run_with_recorder
+
+        return run_with_recorder(self.recorder, meta, task)
+
+    def run_optimization(
+        self,
+        name: str,
+        lab_path: str,
+        vt_symbols: list[str],
+        interval: Interval,
+        start: datetime,
+        end: datetime,
+        optimization_setting: OptimizationSetting,
+        signal_name: str = "",
+        capital: int = 1_000_000,
+        risk_free: float = 0,
+        annual_days: int = 240,
+        benchmark_symbol: str = "",
+        use_ga: bool = False,
+        max_workers: int | None = None,
+        output: Callable[[str], None] = print
+    ) -> list[dict]:
+        """
+        Run parameter optimization and record each result.
+
+        Each parameter combination is evaluated as a full backtest in a
+        worker process, and the statistics are persisted as a run record.
+        """
+        cls: type[AlphaStrategy] = self.load_strategy_class(name)
+        entry: dict = self.strategies[name]
+
+        target_name: str = optimization_setting.target_name
+
+        interval_value: str = interval.value if isinstance(interval, Interval) else str(interval)
+
+        evaluate = partial(
+            _evaluate_backtest,
+            entry["module_name"],
+            entry["class_name"],
+            str(self.strategy_dir),
+            str(lab_path),
+            list(vt_symbols),
+            interval_value,
+            start.isoformat(),
+            end.isoformat(),
+            signal_name,
+            capital,
+            risk_free,
+            annual_days,
+        )
+
+        key_func = partial(_extract_target, target_name)
+
+        if use_ga:
+            raw_results: list[dict] = cast(list[dict], run_ga_optimization(
+                evaluate,
+                optimization_setting,
+                key_func,
+                max_workers,
+                output=output
+            ))
+        else:
+            raw_results = cast(list[dict], run_bf_optimization(
+                evaluate,
+                optimization_setting,
+                key_func,
+                max_workers,
+                output=output
+            ))
+
+        # Persist each result as an immutable run record
+        runs: list[dict] = []
+
+        for stats in raw_results:
+            setting: dict = stats.pop("__setting__", {})
+
+            meta: dict = {
+                "strategy_name": name,
+                "strategy_class": cls.__name__,
+                "lab_path": str(lab_path),
+                "signal_name": signal_name,
+                "vt_symbols": list(vt_symbols),
+                "interval": interval_value,
+                "start": start.isoformat(),
+                "end": end.isoformat(),
+                "capital": capital,
+                "risk_free": risk_free,
+                "annual_days": annual_days,
+                "setting": setting,
+                "benchmark_symbol": benchmark_symbol,
+                "optimization_target": target_name,
+            }
+
+            run_id: str = self.recorder.generate_run_id()
+            self.recorder.start_run(run_id, meta)
+            final: dict = self.recorder.finish_run(run_id, stats=stats)
+            runs.append(final)
+
+        return runs
+
+
+def _extract_target(target_name: str, result: dict) -> float:
+    """
+    Extract the optimization target value from a statistics dict.
+
+    Module-level so that it can be pickled by the multiprocessing worker.
+    """
+    value: Any = result.get(target_name, 0)
+
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _evaluate_backtest(
+    module_name: str,
+    class_name: str,
+    strategy_dir: str,
+    lab_path: str,
+    vt_symbols: list[str],
+    interval_value: str,
+    start_iso: str,
+    end_iso: str,
+    signal_name: str,
+    capital: int,
+    risk_free: float,
+    annual_days: int,
+    setting: dict,
+) -> dict:
+    """
+    Run a single backtest in a worker process and return its statistics.
+
+    Module-level so that it can be pickled by the multiprocessing worker
+    under the spawn start method on Windows.
+    """
+    if strategy_dir not in sys.path:
+        sys.path.append(strategy_dir)
+
+    module = importlib.import_module(module_name)
+    module = importlib.reload(module)
+
+    cls: type[AlphaStrategy] = getattr(module, class_name)
+
+    interval: Interval = Interval(interval_value)
+    start: datetime = datetime.fromisoformat(start_iso)
+    end: datetime = datetime.fromisoformat(end_iso)
+
+    lab: AlphaLab = AlphaLab(lab_path)
+
+    signal_df = pl.DataFrame(
+        schema={
+            "datetime": pl.Datetime,
+            "vt_symbol": pl.Utf8,
+            "signal": pl.Float64
+        }
+    )
+
+    if signal_name:
+        loaded = lab.load_signal(signal_name)
+
+        if loaded is None:
+            raise StrategyError(f"找不到信号文件：{signal_name}")
+
+        signal_df = loaded
+
+    engine = BacktestingEngine(lab)
+    engine.set_parameters(
+        vt_symbols=vt_symbols,
+        interval=interval,
+        start=start,
+        end=end,
+        capital=capital,
+        risk_free=risk_free,
+        annual_days=annual_days
+    )
+    engine.add_strategy(cls, setting, signal_df)
+
+    engine.load_data()
+    engine.run_backtesting()
+    engine.calculate_result()
+    stats: dict = engine.calculate_statistics()
+
+    # Embed the setting so the parent can attribute the result
+    stats["__setting__"] = setting
+
+    return stats

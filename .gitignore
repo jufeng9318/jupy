@@ -41,3 +41,7 @@ _templates
 # Alpha
 lab/
 /.mypy_cache
+
+# Strategy manager
+examples/strategy_manager/workspace/
+examples/strategy_manager/preview/

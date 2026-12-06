@@ -2,6 +2,7 @@ from collections import defaultdict
 from datetime import date, datetime
 from copy import copy
 from typing import cast
+from collections.abc import Callable
 import traceback
 
 import numpy as np
@@ -60,12 +61,25 @@ class BacktestingEngine:
         self.logs: list[str] = []
 
         self.daily_results: dict[date, PortfolioDailyResult] = {}
-        self.daily_df: pl.DataFrame
+        self.daily_df: pl.DataFrame = pl.DataFrame()
 
         self.pre_closes: defaultdict = defaultdict(float)
 
         self.cash: float = 0
         self.signal_df: pl.DataFrame
+
+        # Optional callbacks for progress reporting and cancellation
+        self.on_progress: Callable[[int, str], None] | None = None
+        self.should_stop: Callable[[], bool] | None = None
+
+    def report_progress(self, percent: int, message: str) -> None:
+        """Report the backtest progress if a callback is set"""
+        if self.on_progress:
+            self.on_progress(percent, message)
+
+    def stop_requested(self) -> bool:
+        """Check whether a stop has been requested"""
+        return bool(self.should_stop and self.should_stop())
 
     def set_parameters(
         self,
@@ -126,7 +140,13 @@ class BacktestingEngine:
 
         # Load historical data for each symbol
         empty_symbols: list[str] = []
-        for vt_symbol in tqdm(self.vt_symbols, total=len(self.vt_symbols)):
+        total: int = len(self.vt_symbols)
+
+        for i, vt_symbol in enumerate(tqdm(self.vt_symbols, total=total)):
+            if self.stop_requested():
+                logger.info("用户取消回测")
+                return
+
             data: list[BarData] = self.lab.load_bar_data(
                 vt_symbol,
                 self.interval,
@@ -141,6 +161,11 @@ class BacktestingEngine:
             data_count = len(data)
             if not data_count:
                 empty_symbols.append(vt_symbol)
+
+            self.report_progress(
+                int((i + 1) / total * 30),
+                f"加载历史数据 {vt_symbol}"
+            )
 
         if empty_symbols:
             logger.info(f"部分合约历史数据为空：{empty_symbols}")
@@ -157,13 +182,25 @@ class BacktestingEngine:
         dts.sort()
 
         logger.info("开始回放历史数据")
-        for dt in dts:
+        total: int = len(dts)
+
+        for i, dt in enumerate(dts):
+            if self.stop_requested():
+                logger.info("用户取消回测")
+                return
+
             try:
                 self.new_bars(dt)
             except Exception:
                 logger.info("触发异常，回测终止")
                 logger.info(traceback.format_exc())
                 return
+
+            if i % 100 == 0:
+                self.report_progress(
+                    30 + int((i + 1) / total * 50),
+                    f"回放历史数据 {dt}"
+                )
 
         logger.info("历史数据回放结束")
 
@@ -260,7 +297,7 @@ class BacktestingEngine:
         # Calculate capital-related metrics
         df: pl.DataFrame = self.daily_df
 
-        if df is not None:
+        if df is not None and not df.is_empty():
             df = df.with_columns(
                 # Strategy capital
                 balance=pl.col("net_pnl").cum_sum() + self.capital

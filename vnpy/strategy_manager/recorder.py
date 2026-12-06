@@ -1,0 +1,416 @@
+"""
+Backtest run recorder.
+
+Persists every backtest run into an immutable directory, so that results
+remain reproducible and comparable across sessions.
+
+Layout under the trader directory:
+
+    strategy_manager/
+    ├── strategies.json          # strategy registry
+    └── runs/
+        ├── index.json            # run index
+        └── <run_id>/
+            ├── stats.json        # full statistics snapshot
+            ├── daily.parquet     # daily mark-to-market result
+            ├── orders.csv        # order detail
+            ├── trades.csv        # trade detail
+            └── meta.json         # run configuration and outcome
+"""
+
+import json
+import csv
+import uuid
+import shutil
+import traceback
+from pathlib import Path
+from datetime import datetime, date
+from typing import Any
+from collections.abc import Callable
+
+import polars as pl
+
+from vnpy.trader.object import OrderData, TradeData
+from vnpy.trader.utility import get_folder_path
+
+
+RUN_STATUS_RUNNING: str = "running"
+RUN_STATUS_SUCCESS: str = "success"
+RUN_STATUS_FAILED: str = "failed"
+
+INDEX_FILENAME: str = "index.json"
+
+
+def _json_default(obj: Any) -> Any:
+    """
+    Fallback encoder for types that json module does not handle natively.
+    """
+    if isinstance(obj, (datetime, date)):
+        return obj.isoformat()
+
+    if isinstance(obj, pl.DataFrame):
+        return obj.to_dicts()
+
+    if isinstance(obj, (set, frozenset)):
+        return sorted(obj)
+
+    if hasattr(obj, "item"):
+        try:
+            return obj.item()
+        except (ValueError, AttributeError):
+            pass
+
+    if hasattr(obj, "value"):
+        return obj.value
+
+    return str(obj)
+
+
+def to_jsonable(data: Any) -> Any:
+    """
+    Recursively convert data into json serializable types.
+    """
+    if data is None or isinstance(data, (str, bool, int, float)):
+        return data
+
+    if isinstance(data, (datetime, date)):
+        return data.isoformat()
+
+    if isinstance(data, dict):
+        return {str(k): to_jsonable(v) for k, v in data.items()}
+
+    if isinstance(data, (list, tuple)):
+        return [to_jsonable(v) for v in data]
+
+    if isinstance(data, pl.DataFrame):
+        return data.to_dicts()
+
+    if hasattr(data, "item"):
+        try:
+            return to_jsonable(data.item())
+        except (ValueError, AttributeError):
+            pass
+
+    if hasattr(data, "value"):
+        return to_jsonable(data.value)
+
+    return str(data)
+
+
+def write_json(path: Path, data: Any) -> None:
+    """
+    Write json file with a fallback encoder.
+    """
+    with open(path, mode="w+", encoding="UTF-8") as f:
+        json.dump(
+            to_jsonable(data),
+            f,
+            indent=4,
+            ensure_ascii=False,
+            default=_json_default
+        )
+
+
+class BacktestRecorder:
+    """
+    Records backtest runs into persistent storage.
+    """
+
+    def __init__(self, base_path: str | Path | None = None) -> None:
+        """
+        Constructor.
+        """
+        if base_path is None:
+            self.base_path: Path = get_folder_path("strategy_manager")
+        else:
+            self.base_path = Path(base_path)
+
+        self.runs_path: Path = self.base_path.joinpath("runs")
+        self.runs_path.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def index_path(self) -> Path:
+        """
+        Path of the run index file.
+        """
+        return self.runs_path.joinpath(INDEX_FILENAME)
+
+    def generate_run_id(self) -> str:
+        """
+        Generate a unique run id.
+        """
+        stamp: str = datetime.now().strftime("%Y%m%d_%H%M%S")
+        return f"{stamp}_{uuid.uuid4().hex[:8]}"
+
+    def load_index(self) -> list[dict]:
+        """
+        Load the run index, newest run first.
+        """
+        if not self.index_path.exists():
+            return []
+
+        try:
+            with open(self.index_path, encoding="UTF-8") as f:
+                data: Any = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            return []
+
+        if not isinstance(data, list):
+            return []
+
+        return data
+
+    def save_index(self, runs: list[dict]) -> None:
+        """
+        Save the run index.
+        """
+        write_json(self.index_path, runs)
+
+    def update_index(self, entry: dict) -> None:
+        """
+        Insert or replace an index entry.
+        """
+        runs: list[dict] = self.load_index()
+
+        for i, run in enumerate(runs):
+            if run.get("run_id") == entry.get("run_id"):
+                runs[i] = entry
+                break
+        else:
+            runs.insert(0, entry)
+
+        self.save_index(runs)
+
+    def get_run_dir(self, run_id: str) -> Path:
+        """
+        Return the directory of a specific run.
+        """
+        return self.runs_path.joinpath(run_id)
+
+    def load_run(self, run_id: str) -> dict | None:
+        """
+        Load the meta of a specific run.
+        """
+        meta_path: Path = self.get_run_dir(run_id).joinpath("meta.json")
+
+        if not meta_path.exists():
+            return None
+
+        with open(meta_path, encoding="UTF-8") as f:
+            data: Any = json.load(f)
+
+        return data if isinstance(data, dict) else None
+
+    def load_stats(self, run_id: str) -> dict | None:
+        """
+        Load the statistics of a specific run.
+        """
+        stats_path: Path = self.get_run_dir(run_id).joinpath("stats.json")
+
+        if not stats_path.exists():
+            return None
+
+        with open(stats_path, encoding="UTF-8") as f:
+            data: Any = json.load(f)
+
+        return data if isinstance(data, dict) else None
+
+    def load_daily(self, run_id: str) -> pl.DataFrame | None:
+        """
+        Load the daily result of a specific run.
+        """
+        daily_path: Path = self.get_run_dir(run_id).joinpath("daily.parquet")
+
+        if not daily_path.exists():
+            return None
+
+        return pl.read_parquet(daily_path)
+
+    def start_run(self, run_id: str, meta: dict) -> Path:
+        """
+        Create the run directory and write the initial meta.
+        """
+        run_dir: Path = self.get_run_dir(run_id)
+
+        if run_dir.exists():
+            shutil.rmtree(run_dir)
+
+        run_dir.mkdir(parents=True)
+
+        meta = dict(meta)
+        meta["run_id"] = run_id
+        meta["status"] = RUN_STATUS_RUNNING
+        meta["start_time"] = datetime.now().isoformat()
+
+        write_json(run_dir.joinpath("meta.json"), meta)
+
+        self.update_index(self.build_index_entry(meta))
+
+        return run_dir
+
+    def build_index_entry(self, meta: dict) -> dict:
+        """
+        Build a lightweight index entry from run meta.
+        """
+        return {
+            "run_id": meta.get("run_id"),
+            "strategy_name": meta.get("strategy_name"),
+            "strategy_class": meta.get("strategy_class"),
+            "status": meta.get("status"),
+            "start_time": meta.get("start_time"),
+            "end_time": meta.get("end_time"),
+            "total_return": meta.get("total_return"),
+            "annual_return": meta.get("annual_return"),
+            "max_ddpercent": meta.get("max_ddpercent"),
+            "sharpe_ratio": meta.get("sharpe_ratio"),
+            "total_trade_count": meta.get("total_trade_count"),
+        }
+
+    def finish_run(
+        self,
+        run_id: str,
+        stats: dict | None = None,
+        daily_df: pl.DataFrame | None = None,
+        orders: list[OrderData] | None = None,
+        trades: list[TradeData] | None = None,
+        error: str | None = None
+    ) -> dict:
+        """
+        Finalize a run by writing all artifacts and updating the index.
+        """
+        run_dir: Path = self.get_run_dir(run_id)
+
+        meta: dict = {}
+        meta_path: Path = run_dir.joinpath("meta.json")
+
+        if meta_path.exists():
+            with open(meta_path, encoding="UTF-8") as f:
+                meta = json.load(f)
+
+        stats = stats or {}
+
+        # Write statistics
+        write_json(run_dir.joinpath("stats.json"), stats)
+
+        # Write daily result
+        if daily_df is not None and not daily_df.is_empty():
+            daily_df.write_parquet(run_dir.joinpath("daily.parquet"))
+
+        # Write order and trade detail
+        if orders is not None:
+            self._write_orders(run_dir.joinpath("orders.csv"), orders)
+
+        if trades is not None:
+            self._write_trades(run_dir.joinpath("trades.csv"), trades)
+
+        # Update meta
+        meta["end_time"] = datetime.now().isoformat()
+        meta["status"] = RUN_STATUS_FAILED if error else RUN_STATUS_SUCCESS
+        meta["error"] = error
+
+        for key, value in stats.items():
+            meta[key] = to_jsonable(value)
+
+        write_json(meta_path, meta)
+
+        self.update_index(self.build_index_entry(meta))
+
+        return meta
+
+    def _write_orders(self, path: Path, orders: list[OrderData]) -> None:
+        """
+        Write order detail into csv file.
+        """
+        fields: list[str] = [
+            "vt_orderid", "vt_symbol", "direction", "offset",
+            "type", "price", "volume", "traded", "status", "datetime"
+        ]
+
+        with open(path, mode="w+", encoding="UTF-8", newline="") as f:
+            writer: Any = csv.DictWriter(f, fieldnames=fields)
+            writer.writeheader()
+
+            for order in orders:
+                writer.writerow({
+                    "vt_orderid": order.vt_orderid,
+                    "vt_symbol": order.vt_symbol,
+                    "direction": order.direction.value if order.direction else "",
+                    "offset": order.offset.value,
+                    "type": order.type.value,
+                    "price": order.price,
+                    "volume": order.volume,
+                    "traded": order.traded,
+                    "status": order.status.value,
+                    "datetime": order.datetime.isoformat() if order.datetime else "",
+                })
+
+    def _write_trades(self, path: Path, trades: list[TradeData]) -> None:
+        """
+        Write trade detail into csv file.
+        """
+        fields: list[str] = [
+            "vt_tradeid", "vt_orderid", "vt_symbol", "direction",
+            "offset", "price", "volume", "datetime"
+        ]
+
+        with open(path, mode="w+", encoding="UTF-8", newline="") as f:
+            writer: Any = csv.DictWriter(f, fieldnames=fields)
+            writer.writeheader()
+
+            for trade in trades:
+                writer.writerow({
+                    "vt_tradeid": trade.vt_tradeid,
+                    "vt_orderid": trade.vt_orderid,
+                    "vt_symbol": trade.vt_symbol,
+                    "direction": trade.direction.value if trade.direction else "",
+                    "offset": trade.offset.value,
+                    "price": trade.price,
+                    "volume": trade.volume,
+                    "datetime": trade.datetime.isoformat() if trade.datetime else "",
+                })
+
+    def delete_run(self, run_id: str) -> bool:
+        """
+        Delete a run and its index entry.
+        """
+        run_dir: Path = self.get_run_dir(run_id)
+
+        if run_dir.exists():
+            shutil.rmtree(run_dir)
+
+        runs: list[dict] = self.load_index()
+        remaining: list[dict] = [r for r in runs if r.get("run_id") != run_id]
+
+        if len(remaining) != len(runs):
+            self.save_index(remaining)
+
+        return True
+
+
+def run_with_recorder(
+    recorder: BacktestRecorder,
+    meta: dict,
+    task: Callable[[], tuple[dict, pl.DataFrame | None, list, list]]
+) -> dict:
+    """
+    Execute a backtest task and persist the outcome.
+
+    Any exception raised by the task is captured into the run meta instead
+    of being propagated, so that a failed backtest still leaves a record.
+    """
+    run_id: str = recorder.generate_run_id()
+    recorder.start_run(run_id, meta)
+
+    try:
+        stats, daily_df, orders, trades = task()
+    except Exception:
+        recorder.finish_run(run_id, error=traceback.format_exc())
+        raise
+
+    return recorder.finish_run(
+        run_id,
+        stats=stats,
+        daily_df=daily_df,
+        orders=orders,
+        trades=trades
+    )

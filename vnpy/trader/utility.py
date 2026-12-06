@@ -9,15 +9,40 @@ from pathlib import Path
 from collections.abc import Callable
 from decimal import Decimal
 from math import floor, ceil
-from typing import overload, Literal
+from typing import overload, Literal, Any
 
 import numpy as np
-import talib
 from zoneinfo import ZoneInfo, available_timezones      # noqa
 
 from .object import BarData, TickData
 from .constant import Exchange, Interval
 from .locale import _
+
+
+class _LazyTalib:
+    """
+    Lazy proxy of the talib module.
+
+    Import talib only when an indicator is actually calculated, so that
+    the ta-lib native library is not required to merely import the trader core.
+    """
+
+    def __init__(self) -> None:
+        self._module: Any = None
+
+    def _load(self) -> Any:
+        if self._module is None:
+            import talib
+
+            self._module = talib
+
+        return self._module
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._load(), name)
+
+
+talib = _LazyTalib()
 
 
 def extract_vt_symbol(vt_symbol: str) -> tuple[str, Exchange]:
