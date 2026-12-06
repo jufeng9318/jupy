@@ -1,0 +1,45 @@
+# Normalize line endings: store LF in the repository, check out per platform.
+# This stops git from reporting phantom modifications on Windows when
+# core.autocrlf rewrites line endings on checkout.
+
+* text=auto
+
+*.py    text eol=lf
+*.ipynb text eol=lf
+*.md    text eol=lf
+*.rst   text eol=lf
+*.toml  text eol=lf
+*.yml   text eol=lf
+*.yaml  text eol=lf
+*.json  text eol=lf
+*.css   text eol=lf
+*.html  text eol=lf
+*.po    text eol=lf
+*.pot   text eol=lf
+
+# Shell scripts must keep LF to stay executable on Linux/macOS.
+*.sh    text eol=lf
+
+# Windows scripts must keep CRLF to run correctly under cmd.exe.
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+
+# Binary files: never touch line endings.
+*.ico   binary
+*.mo    binary
+*.pyd   binary
+*.dll   binary
+*.so    binary
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.pdf   binary
+*.zip   binary
+*.gz    binary
+*.whl   binary
+*.parquet binary
+*.pkl   binary
+*.db    binary
+*.sqlite binary
+*.xlsx  binary
