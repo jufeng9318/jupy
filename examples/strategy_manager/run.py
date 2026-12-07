@@ -15,6 +15,9 @@ from vnpy.event import EventEngine
 from vnpy.trader.engine import MainEngine
 from vnpy.trader.ui import MainWindow, create_qapp
 
+from vnpy_ctastrategy import CtaStrategyApp
+from vnpy_ctabacktester import CtaBacktesterApp
+from vnpy_datamanager import DataManagerApp
 from vnpy.strategy_manager import StrategyManagerApp
 
 
@@ -27,6 +30,9 @@ def main() -> int:
     event_engine = EventEngine()
     main_engine = MainEngine(event_engine)
 
+    main_engine.add_app(CtaStrategyApp)
+    main_engine.add_app(CtaBacktesterApp)
+    main_engine.add_app(DataManagerApp)
     main_engine.add_app(StrategyManagerApp)
 
     main_window = MainWindow(main_engine, event_engine)
