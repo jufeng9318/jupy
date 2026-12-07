@@ -169,6 +169,15 @@ VeighNa官方提供了开箱即用的量化交易应用模块，在启动VeighNa
 
 ![](https://vnpy-doc.oss-cn-shanghai.aliyuncs.com/quick_start/20.png)
 
+【全局配置】窗口采用选项卡布局，按配置项前缀分为【字体设置】、【日志设置】、【邮件设置】、【数据服务】、【数据库】五个选项卡：
+
+- `font.*` 和 `language` 位于【字体设置】，其中 `language` 通过下拉框选择语言；
+- `log.*`、`email.*`、`datafeed.*`、`database.*` 分别位于对应选项卡；
+- 布尔类型配置项统一使用下拉框选择 True/False；
+- 【邮件设置】、【数据服务】和【数据库】选项卡底部提供【测试连接】按钮，可使用当前界面填写的参数临时验证连接。测试过程不会保存配置，也不会影响当前运行中的服务。
+
+修改配置后点击【确定】保存，需要重启 VeighNa Trader 才会生效。
+
 ### GUI界面
 
 font.family和font.size参数用于配置GUI界面，各参数含义如下所示：

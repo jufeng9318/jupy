@@ -21,3 +21,9 @@
    portfolio_manager.md
    excel_rtd.md
    web_trader.md
+
+.. toctree::
+   :maxdepth: 2
+   :caption: 核心框架
+
+   strategy_manager.md
