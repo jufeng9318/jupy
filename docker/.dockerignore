@@ -1,0 +1,27 @@
+# Version control
+.git
+.gitignore
+
+# Python
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+*.egg-info
+.mypy_cache
+.pytest_cache
+.ruff_cache
+
+# Node
+node_modules
+web/dist
+
+# Runtime output
+.vntrader
+docs/_build
+lab
+*.parquet
+
+# Local tools
+.vscode
+.idea

@@ -57,6 +57,13 @@ dev = [
     "hatchling>=1.27.0",
     "babel>=2.17.0",
 ]
+web = [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.30.0",
+    "pydantic>=2.9.0",
+    "PyJWT>=2.9.0",
+    "python-multipart>=0.0.9",
+]
 
 [project.urls]
 "Homepage" = "https://www.vnpy.com"
@@ -120,5 +127,14 @@ module = [
     "lightgbm",
     "hatchling.*",
     "qrcode"
+]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = [
+    "fastapi.*",
+    "jwt.*",
+    "starlette.*",
+    "pydantic.*"
 ]
 ignore_missing_imports = true

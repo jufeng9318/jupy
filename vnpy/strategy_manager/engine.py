@@ -46,18 +46,35 @@ class StrategyManagerEngine(BaseEngine):
     Manages alpha strategies and backtest runs.
     """
 
-    def __init__(self, main_engine: MainEngine, event_engine: EventEngine) -> None:
+    def __init__(
+        self,
+        main_engine: MainEngine | None = None,
+        event_engine: EventEngine | None = None,
+        base_path: str | Path | None = None,
+        safety_validator: Callable[[str], None] | None = None
+    ) -> None:
         """
         Constructor.
         """
-        super().__init__(main_engine, event_engine, "strategy_manager")
+        super().__init__(
+            cast(MainEngine, main_engine),
+            cast(EventEngine, event_engine),
+            "strategy_manager"
+        )
 
-        self.base_path: Path = get_folder_path("strategy_manager")
+        if base_path is None:
+            self.base_path: Path = get_folder_path("strategy_manager")
+        else:
+            self.base_path = Path(base_path)
+
         self.strategy_dir: Path = self.base_path.joinpath(STRATEGY_DIR_NAME)
         self.strategy_dir.mkdir(parents=True, exist_ok=True)
 
         self.setting_path: Path = self.base_path.joinpath(STRATEGY_FILENAME)
         self.recorder: BacktestRecorder = BacktestRecorder(self.base_path)
+
+        # Optional hook validating the source code before it is persisted
+        self.safety_validator: Callable[[str], None] | None = safety_validator
 
         self.strategies: dict[str, dict] = {}
         self.load_setting()
@@ -187,6 +204,7 @@ class StrategyManagerEngine(BaseEngine):
         """
         path: Path = self.get_strategy_file(name)
         self.check_syntax(source, path.name)
+        self.run_safety_check(source)
 
         with open(path, mode="w+", encoding="UTF-8") as f:
             f.write(source)
@@ -202,6 +220,20 @@ class StrategyManagerEngine(BaseEngine):
                 f"语法错误 第{e.lineno}行：{e.msg}"
             ) from e
 
+    def run_safety_check(self, source: str) -> None:
+        """
+        Run the optional safety validator on the source code.
+
+        getattr is used because some tests build the engine with __new__
+        and never run the constructor.
+        """
+        validator: Callable[[str], None] | None = getattr(
+            self, "safety_validator", None
+        )
+
+        if validator:
+            validator(source)
+
     def create_strategy_file(self, name: str, source: str) -> Path:
         """
         Create a new strategy source file under the strategy folder.
@@ -213,6 +245,7 @@ class StrategyManagerEngine(BaseEngine):
             raise StrategyError(f"策略文件已存在：{path}")
 
         self.check_syntax(source, file_name)
+        self.run_safety_check(source)
 
         with open(path, mode="w+", encoding="UTF-8") as f:
             f.write(source)

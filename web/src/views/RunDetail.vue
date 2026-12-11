@@ -1,0 +1,149 @@
+<template>
+  <div>
+    <el-card shadow="never">
+      <template #header>
+        <div class="card-header">
+          <span>回测记录详情</span>
+          <el-select v-model="runId" placeholder="选择回测记录" style="width: 320px" @change="onSelect">
+            <el-option v-for="item in strategyStore.runs" :key="item.run_id" :label="`${item.run_id} (${item.strategy_name})`" :value="item.run_id" />
+          </el-select>
+        </div>
+      </template>
+
+      <el-descriptions v-if="meta.run_id" :column="3" border>
+        <el-descriptions-item label="策略">{{ meta.strategy_name }}</el-descriptions-item>
+        <el-descriptions-item label="策略类">{{ meta.strategy_class }}</el-descriptions-item>
+        <el-descriptions-item label="状态">{{ meta.status }}</el-descriptions-item>
+        <el-descriptions-item label="开始时间">{{ meta.start_time }}</el-descriptions-item>
+        <el-descriptions-item label="结束时间">{{ meta.end_time }}</el-descriptions-item>
+        <el-descriptions-item label="总收益率">{{ format(meta.total_return) }}%</el-descriptions-item>
+        <el-descriptions-item label="年化收益">{{ format(meta.annual_return) }}%</el-descriptions-item>
+        <el-descriptions-item label="最大回撤">{{ format(meta.max_ddpercent) }}%</el-descriptions-item>
+        <el-descriptions-item label="夏普比率">{{ format(meta.sharpe_ratio) }}</el-descriptions-item>
+      </el-descriptions>
+
+      <div class="chart-box" v-if="dailyRows.length">
+        <PerformanceChart :rows="dailyRows" />
+      </div>
+    </el-card>
+
+    <el-card shadow="never" class="section">
+      <template #header>统计指标</template>
+      <el-table :data="statsRows" size="small" border>
+        <el-table-column prop="key" label="指标" width="260" />
+        <el-table-column prop="value" label="数值" />
+      </el-table>
+    </el-card>
+
+    <el-card shadow="never" class="section">
+      <template #header>K线图</template>
+      <div class="kline-box" v-if="bars.length">
+        <KlineChart :bars="bars" />
+      </div>
+      <el-empty v-else description="暂无K线数据" />
+    </el-card>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import client from '@/api/client'
+import PerformanceChart from '@/components/PerformanceChart.vue'
+import KlineChart from '@/components/KlineChart.vue'
+import { useStrategyStore } from '@/stores/strategy'
+import type { KlineBar } from '@/api/types'
+
+const route = useRoute()
+const strategyStore = useStrategyStore()
+
+const runId = ref('')
+const meta = ref<any>({})
+const stats = ref<any>({})
+const dailyRows = ref<any[]>([])
+const bars = ref<KlineBar[]>([])
+
+const statsRows = computed(() => Object.entries(stats.value).map(([key, value]) => ({ key, value })))
+
+function format(value: any): string {
+  const number: number = Number(value || 0)
+  return number.toFixed(4)
+}
+
+async function loadDetail(): Promise<void> {
+  if (!runId.value) {
+    return
+  }
+
+  meta.value = (await client.get(`/backtests/runs/${runId.value}`)).data
+  stats.value = (await client.get(`/backtests/runs/${runId.value}/stats`)).data
+
+  const daily: any[] = (await client.get(`/backtests/runs/${runId.value}/daily`)).data
+  dailyRows.value = daily
+
+  const labPath: string = meta.value.lab_path || ''
+  const vtSymbols: string[] = meta.value.vt_symbols || []
+  const interval: string = meta.value.interval || 'd'
+
+  if (labPath && vtSymbols.length) {
+    try {
+      const response = await client.get('/lab/bars/' + vtSymbols[0], {
+        params: {
+          lab_name: 'default',
+          interval,
+          start: meta.value.start,
+          end: meta.value.end
+        }
+      })
+      bars.value = response.data
+    } catch (error) {
+      bars.value = []
+    }
+  }
+}
+
+function onSelect(): void {
+  loadDetail()
+}
+
+watch(() => route.query.run_id, value => {
+  if (value) {
+    runId.value = String(value)
+    loadDetail()
+  }
+})
+
+onMounted(async () => {
+  await strategyStore.fetchRuns()
+
+  const queryRunId: string = String(route.query.run_id || '')
+  if (queryRunId) {
+    runId.value = queryRunId
+    await loadDetail()
+  } else if (strategyStore.runs.length) {
+    runId.value = strategyStore.runs[0].run_id
+    await loadDetail()
+  }
+})
+</script>
+
+<style scoped>
+.card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.chart-box {
+  height: 420px;
+  margin-top: 16px;
+}
+
+.kline-box {
+  height: 480px;
+}
+
+.section {
+  margin-top: 16px;
+}
+</style>

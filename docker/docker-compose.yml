@@ -1,0 +1,31 @@
+services:
+  web:
+    build:
+      context: ..
+      dockerfile: docker/web.Dockerfile
+    image: vnpy-web:latest
+    container_name: vnpy-web
+    restart: unless-stopped
+    ports:
+      - "${VNPY_WEB_PORT:-8000}:8000"
+    environment:
+      # The local timezone drives the bar timestamps and the database setting
+      TZ: Asia/Shanghai
+      # The runtime directory of the trading platform
+      VNPY_TRADER_DIR: /home/vnpy/.vntrader
+      # The root directory of the web data, holding the users and the labs
+      VNPY_WEB_ROOT: /home/vnpy/.vntrader/web
+      # The secret used to sign the session tokens, change it in production
+      VNPY_WEB_TOKEN_SECRET: "${VNPY_WEB_TOKEN_SECRET:-change-me-in-production}"
+      # The live trading is disabled by default
+      VNPY_WEB_TRADING_ENABLED: "${VNPY_WEB_TRADING_ENABLED:-0}"
+      # The maximum number of backtests running at the same time
+      VNPY_WEB_MAX_BACKTESTS: "${VNPY_WEB_MAX_BACKTESTS:-2}"
+    volumes:
+      - vnpy_data:/home/vnpy/.vntrader
+      - vnpy_lab:/data/lab
+    mem_limit: 4g
+
+volumes:
+  vnpy_data:
+  vnpy_lab:

@@ -1,3 +1,55 @@
+# jupy 变更记录
+
+记录 jupy 相对上游 vnpy 的自主变更，按版本倒序排列。上游 vnpy 的历史变更保留在文末，仅作追溯参考。
+
+jupy 版本号自行维护，与 vnpy 上游版本解耦；`jupy-base-4.4.0` 是首个基线 tag。
+
+## [Unreleased]
+
+### 新增
+- 
+
+### 调整
+- 
+
+### 修复
+- 
+
+### 破坏性变更
+- 无
+
+### 设计决策
+- 决策：
+- 原因：
+- 影响文件：
+
+### 依赖与兼容
+- 生态包基线：vnpy_ctastrategy 1.4.1、vnpy_ctabacktester 1.3.0、vnpy_datamanager 1.2.0、vnpy_sqlite 1.1.3
+- 保持兼容的公共接口：BaseApp / BaseEngine / BaseGateway / BaseDatabase / BaseDatafeed
+
+### 上游同步
+- 无
+
+### 迁移说明
+- 无
+
+## [jupy-base-4.4.0] - 2026-12-11
+
+### 基线
+- 基于 VeighNa vnpy 4.4.0 的独立分支，tag 指向首个可用状态
+
+### 已有定制
+- 新增 vnpy.strategy_manager：策略注册、源码在线编辑与重载、参数反射、回测执行与归档、参数优化
+- 全局配置对话框按 font / log / email / datafeed / database 分组为选项卡，并提供连接测试
+- vnpy.alpha 回测引擎与数据集相关函数调整
+- vnpy.trader.utility 工具函数调整
+
+### 破坏性变更
+- 无
+
+
+# 上游 vnpy 变更记录
+
 # 4.4.0版本
 
 ## 新增

@@ -3,6 +3,7 @@ General utility functions.
 """
 
 import json
+import os
 import sys
 from datetime import datetime, time
 from pathlib import Path
@@ -64,17 +65,27 @@ def _get_trader_dir(temp_name: str) -> tuple[Path, Path]:
     """
     Get path where trader is running in.
     """
+    # Environment variable takes precedence, so that the runtime directory
+    # stays deterministic when the process is launched from another cwd.
+    env_dir: str = os.environ.get("VNPY_TRADER_DIR", "")
+    if env_dir:
+        env_base_path: Path = Path(env_dir)
+        env_temp_path: Path = env_base_path.joinpath(temp_name)
+        if not env_temp_path.exists():
+            env_temp_path.mkdir(parents=True)
+        return env_base_path, env_temp_path
+
     cwd: Path = Path.cwd()
-    temp_path: Path = cwd.joinpath(temp_name)
+    cwd_temp_path: Path = cwd.joinpath(temp_name)
 
     # If .vntrader folder exists in current working directory,
     # then use it as trader running path.
-    if temp_path.exists():
-        return cwd, temp_path
+    if cwd_temp_path.exists():
+        return cwd, cwd_temp_path
 
     # Otherwise use home path of system.
     home_path: Path = Path.home()
-    temp_path = home_path.joinpath(temp_name)
+    temp_path: Path = home_path.joinpath(temp_name)
 
     # Create .vntrader folder under home path if not exist.
     if not temp_path.exists():

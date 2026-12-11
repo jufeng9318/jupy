@@ -8,6 +8,7 @@
 
 - **策略管理模块**：[vnpy/strategy_manager](vnpy/strategy_manager)。基于 `vnpy.alpha` 的 Alpha 策略管理 App，提供策略注册、源码在线编辑与重载、参数反射、回测执行与结果归档、参数优化等能力。
 - **全局配置选项卡**：[vnpy/trader/ui/widget.py](vnpy/trader/ui/widget.py) 中的 `GlobalDialog`。配置项按 `font.`、`log.`、`email.`、`datafeed.`、`database.` 前缀分组为选项卡，并在邮件、数据服务、数据库选项卡提供“测试连接”按钮。
+- **Web 接口**：[vnpy/web](vnpy/web)。基于 FastAPI + Uvicorn 的浏览器端后端，配套 [web](web) 目录下的 Vue3 + Vite 前端工程，使交易平台可在无图形界面的 Linux 服务器上运行。桌面 Qt 界面保持不变，二者并存。
 
 核心框架组成：
 
@@ -19,9 +20,13 @@
 | [vnpy/chart](vnpy/chart) | K 线图表控件 |
 | [vnpy/rpc](vnpy/rpc) | RPC 服务端/客户端 |
 | [vnpy/strategy_manager](vnpy/strategy_manager) | 策略管理 App（引擎、回测记录器、UI） |
-| [tests](tests) | pytest 测试，包括 Alpha 因子、回测与策略管理 |
+| [vnpy/web](vnpy/web) | Web 后端（路由、服务、事件桥接、安全校验、回测子进程） |
+| [web](web) | Vue3 + Vite 前端工程，构建产物输出到 `vnpy/web/static/dist` |
+| [tests](tests) | pytest 测试，包括 Alpha 因子、回测、策略管理与 Web 接口 |
 | [examples](examples) | 各功能的可运行示例与 Notebook |
 | [docs](docs) | Sphinx 文档（`.rst` 目录 + `.md` 正文） |
+
+Qt 依赖（PySide6 / pyqtgraph）仅集中在 `vnpy/trader/ui`、`vnpy/chart`、`vnpy/strategy_manager/ui` 三个目录；`vnpy/web` 及其依赖链不引入 Qt，可运行在无图形界面的服务器上（由 `tests/test_web_no_qt.py` 保证）。
 
 ## 2. 环境与安装
 
@@ -32,7 +37,11 @@
 # 开发安装（推荐可编辑模式）
 python -m pip install -e .
 python -m pip install -e ".[alpha]"   # 使用 alpha / strategy_manager 时必须
+python -m pip install -e ".[web]"     # 使用 Web 接口时必须
 python -m pip install -e ".[dev]"     # 类型存根与构建工具
+
+# 前端依赖与构建
+cd web && npm install && npm run build
 
 # 或使用仓库脚本（Windows / Ubuntu / macOS）
 install.bat
@@ -41,6 +50,8 @@ bash install_osx.sh
 ```
 
 注意：`vnpy/strategy_manager` 在模块导入阶段就依赖 `polars`，未安装 `alpha` 可选依赖时导入会失败。
+
+Linux 上 ta-lib 需源码编译（见 `install.sh`）；Docker 镜像已内置该步骤。容器必须设置 `TZ` 与安装 `tzdata`，否则 `tzlocal` 解析出的时区不是本地时区，K 线时间会偏移。
 
 ## 3. 常用命令
 
@@ -52,6 +63,8 @@ bash install_osx.sh
 | 运行单个测试文件 | `python -m pytest tests/test_strategy_manager.py -q` |
 | 启动带策略管理模块的示例 | `python examples/strategy_manager/run.py` |
 | 启动基础交易平台示例 | `python examples/veighna_trader/run.py` |
+| 启动 Web 服务 | `python examples/web/run.py` |
+| 构建前端 | `cd web && npm run build` |
 | 构建文档 | `sphinx-build -b html docs docs/_build/html` |
 
 构建文档需要额外安装 `sphinx` 与 `recommonmark`（`pyproject.toml` 未包含）。无图形界面的 Linux 环境运行 UI 测试时可设置 `QT_QPA_PLATFORM=offscreen`。
@@ -81,6 +94,18 @@ bash install_osx.sh
 - 参数优化：使用 `run_bf_optimization` / `run_ga_optimization`，每个参数组合在子进程中执行一次完整回测，结果分别归档为独立 run。
 - UI 执行：`BacktestWorker`（`QThread`）运行回测，进度经 `engine.on_progress` 上报，取消经 `engine.should_stop` 在检查点生效。
 
+### Web 接口
+
+- 分层：`vnpy/web/core`（配置、运行时、路径、异常）、`vnpy/web/security`（AST 白名单、鉴权）、`vnpy/web/bridge`（事件桥接）、`vnpy/web/services`（业务适配）、`vnpy/web/routers`（HTTP 路由）、`vnpy/web/workers`（回测子进程）。
+- 事件桥接：`EventBridge` 通过 `EventEngine.register_general` 一次性接管全部事件，用 `loop.call_soon_threadsafe` 送入 asyncio 侧；tick 与 log 在 asyncio 侧限流合并。
+- 订阅者模型：每个 WebSocket 连接持有一个 `Subscriber`（channel 集合 + symbol 集合 + 独立队列），队列满时丢弃最旧帧，慢客户端不阻塞其他连接。
+- 源码安全：`vnpy/web/security/ast_guard.py` 是用户源码进入系统的唯一闸门，在「保存源码」与「启动回测」两个入口强制执行。桌面的 `check_syntax` 只做 `ast.parse`，两者不可互相替代。
+- 回测隔离：一个回测一个 `spawn` 子进程，进度经 `multiprocessing.Queue`，取消经 `multiprocessing.Event`；子进程入口 `backtest_worker_entry` 必须定义在模块级。
+- 数据管理：`vnpy/web/routers/lab_router.py` 暴露 AlphaLab 数据概览、数据服务下载、CSV 导入导出与删除；`lab_name` 与 `vt_symbol` 会进入文件路径，读写前必须经过 `sanitize_lab_name` / `validate_vt_symbol` 校验。
+- 多用户隔离：通过 `StrategyManagerEngine.__init__` 的可选 `base_path` 参数注入用户目录，不改动桌面端默认行为。
+- 实盘下单默认关闭，由 `VNPY_WEB_TRADING_ENABLED` 控制。
+- `uvicorn --workers` 必须为 1，交易平台状态保存在进程级单例中。
+
 ## 5. 代码约定
 
 - 所有函数/方法必须带类型注解。`mypy` 配置启用了 `disallow_untyped_defs`、`disallow_incomplete_defs`、`no_implicit_optional` 等严格选项。
@@ -88,8 +113,8 @@ bash install_osx.sh
 - 用户可见文本（界面、日志、异常消息）使用中文，并通过 `vnpy.trader.locale._` 包裹以支持国际化；docstring 保持英文，与现有代码一致。
 - 导入顺序：标准库 → 第三方库 → `vnpy` 内部模块，组间空一行。
 - 文件读写显式指定 `encoding="UTF-8"`。
-- 运行时目录统一通过 `vnpy.trader.utility.get_folder_path` 获取，不要硬编码用户主目录或 `cwd`。
-- 不新增非必要依赖；Alpha 相关能力只能放在可选依赖组中。
+- 运行时目录统一通过 `vnpy.trader.utility.get_folder_path` 获取，不要硬编码用户主目录或 `cwd`；容器部署可用 `VNPY_TRADER_DIR` 覆盖。
+- 不新增非必要依赖；Alpha 相关能力只能放在可选依赖组中；Web 依赖放在 `web` 可选依赖组中。
 - 新增 App 时同步提供 `ui/widget.py`、`ui/__init__.py`，必要时在 `examples/` 下补充启动脚本。
 
 ## 6. 测试约定
@@ -98,6 +123,8 @@ bash install_osx.sh
 - 回测相关测试可使用 `tests/test_strategy_manager.py` 中的 `SyntheticLab` 构造确定性行情，避免依赖外部数据集。
 - UI 测试通过 `QApplication.instance()` 复用应用实例，并用 `StrategyManagerEngine.__new__` 构造引擎后注入 `main_engine.engines`，绕过磁盘注册表。
 - 涉及多进程的优化逻辑，工作函数必须定义在模块级（Windows 使用 `spawn` 启动方式，闭包/lambda 无法序列化）。
+- Web 测试通过 `fastapi.testclient.TestClient` 驱动，使用 `WebConfig(data_root=tmp_path)` 隔离数据目录；多租户测试用 `monkeypatch` 替换 `web_paths.get_data_root`。
+- `tests/test_web_no_qt.py` 扫描 `vnpy/web` 下的源码，禁止出现 Qt 相关的 import。
 
 ## 7. 文档约定
 
@@ -114,5 +141,9 @@ bash install_osx.sh
 - 优化结果通过 `stats["__setting__"]` 回传参数组合，删除该字段会使结果无法归因。
 - 回测记录目录一经生成即视为不可变历史，删除应通过 `BacktestRecorder.delete_run`，不要只删目录而遗漏索引。
 - 取消回测是协作式的：仅在数据加载、回测循环等检查点生效，不能强制终止线程。
-- `.vntrader/`、`docs/_build/`、`lab/` 等目录已被 `.gitignore` 忽略，不要提交其中的运行产物。
+- Web 端的回测子进程不继承父进程的运行时配置，`base_path` 等路径必须由父进程解析后通过 payload 传入。
+- `MainEngine.__init__` 会执行 `os.chdir(TRADER_DIR)`，进程内只能存在一个 `MainEngine` 实例。
+- `uvicorn --workers` 大于 1 会导致行情内存状态分裂，必须保持为 1。
+- 容器缺少 `TZ` 与 `tzdata` 时，`tzlocal` 解析出的时区不是本地时区，K 线时间会偏移。
+- `.vntrader/`、`docs/_build/`、`lab/`、`web/node_modules/`、`vnpy/web/static/dist/` 等目录已被 `.gitignore` 忽略，不要提交其中的运行产物。
 - 提交信息沿用现有风格，使用 `feat:`、`fix:`、`chore:` 等前缀，描述聚焦改动本身。

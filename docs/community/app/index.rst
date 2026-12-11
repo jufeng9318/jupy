@@ -27,3 +27,4 @@
    :caption: 核心框架
 
    strategy_manager.md
+   web_interface.md

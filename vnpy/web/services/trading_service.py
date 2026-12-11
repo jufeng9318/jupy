@@ -1,0 +1,221 @@
+"""
+Trading operations exposed to the web frontend.
+
+The functions of this module adapt the trading platform API to the
+json friendly structures used by the REST and websocket interfaces.
+"""
+
+from typing import Any
+
+from vnpy.trader.constant import Direction, Exchange, Offset, OrderType
+from vnpy.trader.engine import MainEngine
+from vnpy.trader.object import (
+    CancelRequest,
+    ContractData,
+    OrderData,
+    OrderRequest,
+    PositionData,
+    SubscribeRequest
+)
+from vnpy.trader.utility import get_digits
+
+from ..bridge.payloads import to_payload
+
+
+# The data sources of each monitoring channel
+CHANNEL_SOURCES: dict[str, str] = {
+    "tick": "get_all_ticks",
+    "order": "get_all_orders",
+    "active_order": "get_all_active_orders",
+    "trade": "get_all_trades",
+    "position": "get_all_positions",
+    "account": "get_all_accounts",
+    "quote": "get_all_quotes",
+    "contract": "get_all_contracts",
+}
+
+
+def get_gateways(main_engine: MainEngine) -> list[str]:
+    """
+    Return the names of the connected gateways.
+    """
+    return list(main_engine.get_all_gateway_names())
+
+
+def get_exchanges(main_engine: MainEngine) -> list[str]:
+    """
+    Return the exchanges supported by the gateways.
+    """
+    return [exchange.value for exchange in main_engine.get_all_exchanges()]
+
+
+def get_default_setting(main_engine: MainEngine, gateway_name: str) -> dict:
+    """
+    Return the default connection setting of a gateway.
+    """
+    setting: dict | None = main_engine.get_default_setting(gateway_name)
+
+    if setting is None:
+        return {}
+
+    return dict(setting)
+
+
+def connect(main_engine: MainEngine, gateway_name: str, setting: dict) -> None:
+    """
+    Connect to a gateway with the given setting.
+    """
+    main_engine.connect(setting, gateway_name)
+
+
+def get_contracts(main_engine: MainEngine, flt: str = "") -> list[dict[str, Any]]:
+    """
+    Return the contracts of the trading platform.
+    """
+    contracts: list[ContractData] = main_engine.get_all_contracts()
+
+    if flt:
+        contracts = [c for c in contracts if flt in c.vt_symbol]
+
+    return [to_payload(contract) for contract in contracts]
+
+
+def get_contract(main_engine: MainEngine, vt_symbol: str) -> dict[str, Any] | None:
+    """
+    Return a single contract with its price digits.
+    """
+    contract: ContractData | None = main_engine.get_contract(vt_symbol)
+
+    if contract is None:
+        return None
+
+    payload: dict[str, Any] = to_payload(contract)
+    payload["price_digits"] = get_digits(contract.pricetick)
+    return payload
+
+
+def get_snapshot(main_engine: MainEngine, channel: str) -> list[dict[str, Any]]:
+    """
+    Return the current snapshot of a monitoring channel.
+    """
+    source: str = CHANNEL_SOURCES.get(channel, "")
+
+    if not source:
+        return []
+
+    getter = getattr(main_engine, source)
+    return [to_payload(item) for item in getter()]
+
+
+def send_order(main_engine: MainEngine, payload: dict[str, Any]) -> str:
+    """
+    Send a new order manually.
+    """
+    symbol: str = payload.get("symbol", "")
+    if not symbol:
+        raise ValueError("请输入合约代码")
+
+    volume: float = float(payload.get("volume", 0))
+    if not volume:
+        raise ValueError("请输入委托数量")
+
+    price: float = float(payload.get("price", 0) or 0)
+
+    req: OrderRequest = OrderRequest(
+        symbol=symbol,
+        exchange=Exchange(payload["exchange"]),
+        direction=Direction(payload["direction"]),
+        type=OrderType(payload.get("type", OrderType.LIMIT.value)),
+        volume=volume,
+        price=price,
+        offset=Offset(payload.get("offset", Offset.NONE.value)),
+        reference="WebTrading"
+    )
+
+    gateway_name: str = payload.get("gateway_name", "")
+    return main_engine.send_order(req, gateway_name)
+
+
+def cancel_order(main_engine: MainEngine, vt_orderid: str) -> None:
+    """
+    Cancel a specific order.
+    """
+    order: OrderData | None = main_engine.get_order(vt_orderid)
+
+    if order is None:
+        raise ValueError("找不到该委托")
+
+    req: CancelRequest = order.create_cancel_request()
+    main_engine.cancel_order(req, order.gateway_name)
+
+
+def cancel_all(main_engine: MainEngine) -> int:
+    """
+    Cancel all the active orders.
+    """
+    orders: list[OrderData] = main_engine.get_all_active_orders()
+
+    for order in orders:
+        req: CancelRequest = order.create_cancel_request()
+        main_engine.cancel_order(req, order.gateway_name)
+
+    return len(orders)
+
+
+def subscribe(main_engine: MainEngine, payload: dict[str, Any]) -> None:
+    """
+    Subscribe the tick data of a contract.
+    """
+    req: SubscribeRequest = SubscribeRequest(
+        symbol=payload["symbol"],
+        exchange=Exchange(payload["exchange"])
+    )
+    main_engine.subscribe(req, payload["gateway_name"])
+
+
+def close_position(main_engine: MainEngine, payload: dict[str, Any]) -> dict[str, Any]:
+    """
+    Build a reverse closing order from a position.
+
+    Mirrors the position backfill rule of the desktop trading widget.
+    """
+    vt_symbol: str = payload.get("vt_symbol", "")
+    position: PositionData | None = None
+
+    for data in main_engine.get_all_positions():
+        if data.vt_symbol == vt_symbol:
+            position = data
+            break
+
+    if position is None:
+        raise ValueError("找不到该持仓")
+
+    if position.direction == Direction.SHORT:
+        direction: Direction = Direction.LONG
+    elif position.direction == Direction.LONG:
+        direction = Direction.SHORT
+    else:
+        direction = Direction.SHORT if position.volume > 0 else Direction.LONG
+
+    return {
+        "symbol": position.symbol,
+        "exchange": position.exchange.value,
+        "direction": direction.value,
+        "offset": Offset.CLOSE.value,
+        "volume": abs(position.volume),
+        "gateway_name": position.gateway_name,
+    }
+
+
+def get_depth(tick: dict[str, Any]) -> dict[str, Any]:
+    """
+    Return the five level market depth of a tick.
+    """
+    return {
+        "bid_prices": [tick.get(f"bid_price_{i}", 0) for i in range(1, 6)],
+        "bid_volumes": [tick.get(f"bid_volume_{i}", 0) for i in range(1, 6)],
+        "ask_prices": [tick.get(f"ask_price_{i}", 0) for i in range(1, 6)],
+        "ask_volumes": [tick.get(f"ask_volume_{i}", 0) for i in range(1, 6)],
+        "last_price": tick.get("last_price", 0),
+        "pre_close": tick.get("pre_close", 0),
+    }

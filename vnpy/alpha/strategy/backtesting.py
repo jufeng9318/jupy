@@ -67,6 +67,7 @@ class BacktestingEngine:
 
         self.cash: float = 0
         self.signal_df: pl.DataFrame
+        self.signal_index: dict[datetime, pl.DataFrame] = {}
 
         # Optional callbacks for progress reporting and cancellation
         self.on_progress: Callable[[int, str], None] | None = None
@@ -122,6 +123,24 @@ class BacktestingEngine:
             self, strategy_class.__name__, copy(self.vt_symbols), setting
         )
         self.signal_df = signal_df
+        self.signal_index = self.build_signal_index(signal_df)
+
+    def build_signal_index(self, signal_df: pl.DataFrame) -> dict[datetime, pl.DataFrame]:
+        """Build a datetime keyed index of the signal dataframe.
+
+        Filtering the whole table on every bar is expensive, so the rows
+        are grouped by datetime once and looked up afterwards.
+        """
+        if signal_df.is_empty():
+            return {}
+
+        index: dict[datetime, pl.DataFrame] = {}
+
+        for dt in signal_df["datetime"].unique().to_list():
+            dt_value: datetime = dt.replace(tzinfo=None) if dt.tzinfo else dt
+            index[dt_value] = signal_df.filter(pl.col("datetime") == dt)
+
+        return index
 
     def load_data(self) -> None:
         """Load historical data"""
@@ -438,8 +457,8 @@ class BacktestingEngine:
         logger.info("策略统计指标计算完成")
         return statistics
 
-    def show_chart(self) -> None:
-        """Display chart"""
+    def build_chart(self) -> go.Figure:
+        """Build the performance chart figure"""
         df: pl.DataFrame = self.daily_df
 
         fig = make_subplots(
@@ -472,10 +491,14 @@ class BacktestingEngine:
         fig.add_trace(pnl_histogram, row=4, col=1)
 
         fig.update_layout(height=1000, width=1000)
-        fig.show()
+        return fig
 
-    def show_performance(self, benchmark_symbol: str) -> None:
-        """Display performance metrics"""
+    def show_chart(self) -> None:
+        """Display chart"""
+        self.build_chart().show()
+
+    def build_performance(self, benchmark_symbol: str) -> go.Figure:
+        """Build the performance metrics figure"""
         # Load benchmark prices
         benchmark_bars: list[BarData] = self.lab.load_bar_data(benchmark_symbol, self.interval, self.start, self.end)
 
@@ -593,7 +616,11 @@ class BacktestingEngine:
             yaxis4=dict(showgrid=True, gridwidth=1, gridcolor='LightGray'),
             yaxis5=dict(showgrid=True, gridwidth=1, gridcolor='LightGray')
         )
-        fig.show()
+        return fig
+
+    def show_performance(self, benchmark_symbol: str) -> None:
+        """Display performance metrics"""
+        self.build_performance(benchmark_symbol).show()
 
     def update_daily_close(self, bars: dict[str, BarData], dt: datetime) -> None:
         """Update daily closing price"""
@@ -750,7 +777,7 @@ class BacktestingEngine:
             return pl.DataFrame()
 
         dt: datetime = self.datetime.replace(tzinfo=None)
-        signal: pl.DataFrame = self.signal_df.filter(pl.col("datetime") == dt)
+        signal: pl.DataFrame = self.signal_index.get(dt, pl.DataFrame())
 
         if signal.is_empty():
             self.write_log(f"找不到{dt}对应的信号模型预测值")

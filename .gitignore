@@ -45,3 +45,11 @@ lab/
 # Strategy manager
 examples/strategy_manager/workspace/
 examples/strategy_manager/preview/
+
+# Web frontend
+node_modules/
+web/package-lock.json
+vnpy/web/static/dist/
+
+# Web data
+web_data/
