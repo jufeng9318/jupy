@@ -71,6 +71,27 @@ VeighNa发布十周年之际正式推出4.0版本，重磅新增面向AI量化�
 vnpy.alpha模块的设计理念受到[Qlib](https://github.com/microsoft/qlib)项目的启发，在保持易用性的同时提供强大的AI量化能力，特此向Qlib开发团队致以诚挚感谢！
 
 
+## 本项目定制
+
+本仓库在 VeighNa 核心框架基础上增加了以下功能，桌面端与 Web 端共用同一套交易、回测和策略管理逻辑：
+
+* **Web 浏览器端**：[vnpy/web](./vnpy/web) 提供 FastAPI 后端，[web](./web) 提供 Vue3 + Vite 前端，可在无图形界面的 Linux 服务器上运行。左侧菜单依次为总览、数据管理、交易、策略管理、回测、回测记录、全局配置。
+* **交易与实时监控**：交易页面集中完成下单、五档行情和当前委托查看，页面下方直接嵌入实时监控面板（行情、委托、成交、持仓、资金、报价、日志），无需在多个页面之间切换。
+* **数据管理**：Web 端提供数据概览、历史数据下载、CSV 导入导出与删除、合约参数维护，数据按用户隔离保存在 AlphaLab 目录中。
+* **策略管理**：[vnpy/strategy_manager](./vnpy/strategy_manager) 基于 `vnpy.alpha`，支持策略注册、源码在线编辑与重载、参数反射、回测执行与参数优化。
+* **全局配置选项卡**：桌面端全局配置按字体、日志、邮件、数据服务、数据库分组展示，并提供连接测试。
+
+启动 Web 端：
+
+```bash
+python -m pip install -e ".[alpha,web]"
+cd web && npm install && npm run build
+python examples/web/run.py
+```
+
+启动后访问 <http://127.0.0.1:8000>，详细说明见 [Web 接口文档](./docs/community/app/web_interface.md)。
+
+
 ## 功能特点
 
 带有 :arrow_up: 的模块代表已经完成4.0版本的升级适配测试，同时4.0核心框架采用了优先保证兼容性的升级方式，因此大多数模块也都可以直接使用（涉及到C++ API封装的接口必须升级后才能使用）。 
