@@ -258,6 +258,25 @@ def test_strategy_template(client: TestClient, headers: dict[str, str]) -> None:
     assert "MyAlphaStrategy" in source
 
 
+def test_strategy_named_like_stdlib_module(client: TestClient, headers: dict[str, str]) -> None:
+    """
+    A strategy named test must not be shadowed by the stdlib test package.
+    """
+    source: str = STRATEGY_SOURCE.replace("DemoStrategy", "TestStrategy")
+
+    response = client.post("/api/strategies", json={
+        "name": "test",
+        "source": source
+    }, headers=headers)
+    assert response.status_code == 200, response.text
+
+    response = client.get("/api/strategies/test/parameters", headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.json()["top_k"]["type"] == "int"
+
+    client.delete("/api/strategies/test", headers=headers)
+
+
 def test_trading_endpoints(client: TestClient, headers: dict[str, str]) -> None:
     """
     The read only trading endpoints must answer with the expected shape.

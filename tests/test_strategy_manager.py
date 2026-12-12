@@ -301,6 +301,57 @@ def test_engine_reflects_parameters() -> None:
     assert "_private" not in params
 
 
+def test_engine_loads_strategy_named_like_stdlib_module(tmp_path: Path) -> None:
+    """
+    A strategy named like a standard library module must load its own
+    source file instead of that module.
+    """
+    strategy_dir: Path = tmp_path.joinpath("strategies")
+    strategy_dir.mkdir(parents=True, exist_ok=True)
+
+    source: str = '''
+from vnpy.alpha.strategy.template import AlphaStrategy
+
+
+class TestStrategy(AlphaStrategy):
+    volume: int = 10
+
+    def on_init(self) -> None:
+        pass
+
+    def on_bars(self, bars: dict) -> None:
+        pass
+
+    def on_trade(self, trade) -> None:
+        pass
+'''
+    file_path: Path = strategy_dir.joinpath("test.py")
+    file_path.write_text(source, encoding="UTF-8")
+
+    engine = StrategyManagerEngine.__new__(StrategyManagerEngine)
+    engine.base_path = tmp_path
+    engine.strategy_dir = strategy_dir
+    engine.setting_path = tmp_path.joinpath("strategies.json")
+    engine.recorder = BacktestRecorder(tmp_path)
+    engine.strategies = {
+        "test": {
+            "name": "test",
+            "module_name": "test",
+            "class_name": "TestStrategy",
+            "file_path": str(file_path),
+            "setting": {},
+        }
+    }
+
+    cls = engine.load_strategy_class("test")
+
+    assert cls.__name__ == "TestStrategy"
+    assert issubclass(cls, AlphaStrategy)
+
+    parameters: dict = engine.get_strategy_parameters("test")
+    assert parameters["volume"]["default"] == 10
+
+
 # ----------------------------------------------------------------------
 # Optimization helpers
 # ----------------------------------------------------------------------

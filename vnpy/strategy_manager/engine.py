@@ -8,9 +8,12 @@ backtest dispatch for alpha style strategies.
 import ast
 import sys
 import json
+import hashlib
 import importlib
+import importlib.util
 import inspect
 from pathlib import Path
+from types import ModuleType
 from typing import Any, cast
 from datetime import datetime
 from collections.abc import Callable
@@ -39,6 +42,43 @@ class StrategyError(Exception):
     """
     Raised when a strategy operation fails.
     """
+
+
+def load_strategy_module(file_path: Path, module_name: str) -> ModuleType:
+    """
+    Load a strategy source file as an isolated module.
+
+    The file is loaded by its path instead of its module name, so that a
+    strategy named like a standard library or third party module (for
+    example ``test``) still loads its own source code.
+    """
+    path: Path = Path(file_path)
+
+    if not path.exists():
+        raise StrategyError(f"策略文件不存在：{path}")
+
+    # The key is unique per file, so that the strategies of different
+    # users never overwrite each other in sys.modules
+    digest: str = hashlib.md5(str(path.resolve()).encode("utf-8")).hexdigest()[:8]
+    key: str = f"vnpy_strategy_{module_name}_{digest}"
+
+    spec: Any = importlib.util.spec_from_file_location(key, path)
+    if spec is None or spec.loader is None:
+        raise StrategyError(f"无法加载策略文件：{path}")
+
+    module: ModuleType = importlib.util.module_from_spec(spec)
+    sys.modules[key] = module
+
+    try:
+        spec.loader.exec_module(module)
+    except ImportError as e:
+        sys.modules.pop(key, None)
+        raise StrategyError(f"导入策略模块{module_name}失败：{e}") from e
+    except Exception:
+        sys.modules.pop(key, None)
+        raise
+
+    return module
 
 
 class StrategyManagerEngine(BaseEngine):
@@ -274,13 +314,14 @@ class StrategyManagerEngine(BaseEngine):
         if str(self.strategy_dir) not in sys.path:
             sys.path.append(str(self.strategy_dir))
 
-        try:
-            module = importlib.import_module(module_name)
-        except ImportError as e:
-            raise StrategyError(f"导入模块{module_name}失败：{e}") from e
+        file_path: Path = Path(
+            entry.get("file_path", "")
+            or self.strategy_dir.joinpath(f"{module_name}.py")
+        )
 
-        # Reload to pick up the latest source code
-        module = importlib.reload(module)
+        # Load by file path, so a strategy named like a standard library
+        # module is never shadowed by it
+        module: ModuleType = load_strategy_module(file_path, module_name)
 
         if not hasattr(module, class_name):
             raise StrategyError(f"模块{module_name}中不存在类{class_name}")
@@ -586,8 +627,8 @@ def _evaluate_backtest(
     if strategy_dir not in sys.path:
         sys.path.append(strategy_dir)
 
-    module = importlib.import_module(module_name)
-    module = importlib.reload(module)
+    file_path: Path = Path(strategy_dir).joinpath(f"{module_name}.py")
+    module: ModuleType = load_strategy_module(file_path, module_name)
 
     cls: type[AlphaStrategy] = getattr(module, class_name)
 
