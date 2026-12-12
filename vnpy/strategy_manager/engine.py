@@ -24,6 +24,7 @@ import polars as pl
 from vnpy.trader.engine import BaseEngine, MainEngine
 from vnpy.event import EventEngine
 from vnpy.trader.constant import Interval
+from vnpy.trader.object import BarData
 from vnpy.trader.utility import get_folder_path
 from vnpy.trader.optimize import OptimizationSetting, run_bf_optimization, run_ga_optimization
 
@@ -36,6 +37,14 @@ from .recorder import BacktestRecorder
 
 STRATEGY_FILENAME: str = "strategies.json"
 STRATEGY_DIR_NAME: str = "strategies"
+
+# The intraday periods supported by the backtest, expressed in minutes
+BACKTEST_PERIOD_MINUTES: dict[str, int] = {
+    Interval.MINUTE.value: 1,
+    "5m": 5,
+    "15m": 15,
+    Interval.HOUR.value: 60,
+}
 
 
 class StrategyError(Exception):
@@ -79,6 +88,130 @@ def load_strategy_module(file_path: Path, module_name: str) -> ModuleType:
         raise
 
     return module
+
+
+def resolve_backtest_period(interval: Interval | str) -> tuple[str, Interval, int]:
+    """
+    Resolve the requested period into the stored interval and the number
+    of minutes used to aggregate the stored minute bars.
+
+    The alpha lab only stores the minute and the daily bars, so periods
+    such as 5m, 15m and 1h are aggregated on the fly from minute bars.
+    """
+    value: str = (
+        interval.value
+        if isinstance(interval, Interval)
+        else str(interval).strip().lower()
+    )
+
+    if value == Interval.DAILY.value:
+        return value, Interval.DAILY, 1
+
+    minutes: int | None = BACKTEST_PERIOD_MINUTES.get(value, None)
+    if minutes is None:
+        raise StrategyError(f"不支持的K线周期：{value}")
+
+    return value, Interval.MINUTE, minutes
+
+
+def aggregate_bars(bars: list[BarData], minutes: int) -> list[BarData]:
+    """
+    Aggregate minute bars into a longer intraday period.
+
+    The bars are grouped by the start of the period they belong to, and
+    the open price of the first bar is kept as the open price of the
+    aggregated bar.
+    """
+    result: list[BarData] = []
+
+    for bar in bars:
+        bucket: datetime = bar.datetime.replace(
+            minute=(bar.datetime.minute // minutes) * minutes,
+            second=0,
+            microsecond=0
+        )
+
+        if result and result[-1].datetime == bucket:
+            last: BarData = result[-1]
+            last.high_price = max(last.high_price, bar.high_price)
+            last.low_price = min(last.low_price, bar.low_price)
+            last.close_price = bar.close_price
+            last.volume += bar.volume
+            last.turnover += bar.turnover
+            last.open_interest = bar.open_interest
+            continue
+
+        result.append(
+            BarData(
+                symbol=bar.symbol,
+                exchange=bar.exchange,
+                datetime=bucket,
+                interval=bar.interval,
+                gateway_name=bar.gateway_name,
+                open_price=bar.open_price,
+                high_price=bar.high_price,
+                low_price=bar.low_price,
+                close_price=bar.close_price,
+                volume=bar.volume,
+                turnover=bar.turnover,
+                open_interest=bar.open_interest
+            )
+        )
+
+    return result
+
+
+def aggregate_signals(signal_df: pl.DataFrame, minutes: int) -> pl.DataFrame:
+    """
+    Align a minute level signal frame with the aggregated bar period.
+
+    Every signal is moved to the start of the period it belongs to, and
+    only the last signal of each period and contract is kept, so that
+    the strategy can still find the signal of the current bar.
+    """
+    if signal_df.is_empty() or minutes <= 1:
+        return signal_df
+
+    return (
+        signal_df
+        .sort("datetime")
+        .with_columns(
+            pl.col("datetime").dt.truncate(f"{minutes}m").alias("datetime")
+        )
+        .group_by(["datetime", "vt_symbol"], maintain_order=True)
+        .agg(pl.col("signal").last())
+        .select(["datetime", "vt_symbol", "signal"])
+    )
+
+
+class AggregatedLab(AlphaLab):
+    """
+    Alpha lab aggregating the stored minute bars into a longer period.
+
+    The alpha lab only stores the minute and the daily bars, so intraday
+    periods such as 5m, 15m and 1h are built on the fly for backtesting
+    without changing the storage format.
+    """
+
+    def __init__(self, lab_path: str | Path, period_minutes: int) -> None:
+        """
+        Constructor.
+        """
+        super().__init__(str(lab_path))
+        self.period_minutes: int = period_minutes
+
+    def load_bar_data(
+        self,
+        vt_symbol: str,
+        interval: Interval | str,
+        start: datetime | str,
+        end: datetime | str
+    ) -> list[BarData]:
+        """
+        Load the minute bars and aggregate them into the requested period.
+        """
+        bars: list[BarData] = super().load_bar_data(vt_symbol, interval, start, end)
+        return aggregate_bars(bars, self.period_minutes)
 
 
 class StrategyManagerEngine(BaseEngine):
@@ -394,7 +527,7 @@ class StrategyManagerEngine(BaseEngine):
         name: str,
         lab_path: str,
         vt_symbols: list[str],
-        interval: Interval,
+        interval: Interval | str,
         start: datetime,
         end: datetime,
         signal_name: str = "",
@@ -408,6 +541,9 @@ class StrategyManagerEngine(BaseEngine):
     ) -> dict:
         """
         Run a backtest and record the result.
+
+        The interval supports 1m, 5m, 15m, 1h and d. The intraday periods
+        are aggregated from the minute bars stored in the alpha lab.
         """
         cls: type[AlphaStrategy] = self.load_strategy_class(name)
 
@@ -416,7 +552,13 @@ class StrategyManagerEngine(BaseEngine):
 
         self.validate_setting(name, merged_setting)
 
-        lab: AlphaLab = AlphaLab(lab_path)
+        period_value, base_interval, period_minutes = resolve_backtest_period(interval)
+
+        lab: AlphaLab
+        if period_minutes > 1:
+            lab = AggregatedLab(lab_path, period_minutes)
+        else:
+            lab = AlphaLab(lab_path)
 
         signal_df = pl.DataFrame(
             schema={
@@ -432,13 +574,13 @@ class StrategyManagerEngine(BaseEngine):
             if loaded is None:
                 raise StrategyError(f"找不到信号文件：{signal_name}")
 
-            signal_df = loaded
+            signal_df = aggregate_signals(loaded, period_minutes)
 
         engine = BacktestingEngine(lab)
 
         engine.set_parameters(
             vt_symbols=vt_symbols,
-            interval=interval,
+            interval=base_interval,
             start=start,
             end=end,
             capital=capital,
@@ -458,7 +600,7 @@ class StrategyManagerEngine(BaseEngine):
             "lab_path": str(lab_path),
             "signal_name": signal_name,
             "vt_symbols": list(vt_symbols),
-            "interval": interval.value if isinstance(interval, Interval) else str(interval),
+            "interval": period_value,
             "start": start.isoformat(),
             "end": end.isoformat(),
             "capital": capital,
@@ -497,7 +639,7 @@ class StrategyManagerEngine(BaseEngine):
         name: str,
         lab_path: str,
         vt_symbols: list[str],
-        interval: Interval,
+        interval: Interval | str,
         start: datetime,
         end: datetime,
         optimization_setting: OptimizationSetting,
@@ -632,11 +774,14 @@ def _evaluate_backtest(
 
     cls: type[AlphaStrategy] = getattr(module, class_name)
 
-    interval: Interval = Interval(interval_value)
+    _, base_interval, period_minutes = resolve_backtest_period(interval_value)
     start: datetime = datetime.fromisoformat(start_iso)
     end: datetime = datetime.fromisoformat(end_iso)
-
-    lab: AlphaLab = AlphaLab(lab_path)
+    lab: AlphaLab
+    if period_minutes > 1:
+        lab = AggregatedLab(lab_path, period_minutes)
+    else:
+        lab = AlphaLab(lab_path)
 
     signal_df = pl.DataFrame(
         schema={
@@ -652,12 +797,12 @@ def _evaluate_backtest(
         if loaded is None:
             raise StrategyError(f"找不到信号文件：{signal_name}")
 
-        signal_df = loaded
+        signal_df = aggregate_signals(loaded, period_minutes)
 
     engine = BacktestingEngine(lab)
     engine.set_parameters(
         vt_symbols=vt_symbols,
-        interval=interval,
+        interval=base_interval,
         start=start,
         end=end,
         capital=capital,

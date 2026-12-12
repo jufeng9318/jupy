@@ -14,7 +14,6 @@ from datetime import datetime
 from multiprocessing.synchronize import Event as EventType
 from typing import Any
 
-from vnpy.trader.constant import Interval
 from vnpy.strategy_manager.engine import StrategyManagerEngine
 
 
@@ -88,7 +87,7 @@ def backtest_worker_entry(
             name=payload["name"],
             lab_path=payload["lab_path"],
             vt_symbols=payload["vt_symbols"],
-            interval=Interval(payload["interval"]),
+            interval=payload["interval"],
             start=datetime.fromisoformat(payload["start"]),
             end=datetime.fromisoformat(payload["end"]),
             signal_name=payload.get("signal_name", ""),

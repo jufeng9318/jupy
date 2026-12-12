@@ -21,8 +21,11 @@
 
           <el-form-item label="K线周期">
             <el-select v-model="form.interval">
+              <el-option label="1分钟" value="1m" />
+              <el-option label="5分钟" value="5m" />
+              <el-option label="15分钟" value="15m" />
+              <el-option label="1小时" value="1h" />
               <el-option label="日线" value="d" />
-              <el-option label="分钟线" value="1m" />
             </el-select>
           </el-form-item>
 

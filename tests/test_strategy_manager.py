@@ -11,16 +11,24 @@ from datetime import datetime, timedelta
 import polars as pl
 import pytest
 
+from vnpy.alpha.lab import AlphaLab
 from vnpy.alpha.strategy.template import AlphaStrategy
 from vnpy.trader.object import BarData, TradeData
-from vnpy.trader.constant import Interval
+from vnpy.trader.constant import Exchange, Interval
 
 from vnpy.strategy_manager.recorder import (
     BacktestRecorder,
     to_jsonable,
     RUN_STATUS_SUCCESS,
 )
-from vnpy.strategy_manager.engine import StrategyManagerEngine, StrategyError
+from vnpy.strategy_manager.engine import (
+    AggregatedLab,
+    StrategyError,
+    StrategyManagerEngine,
+    aggregate_bars,
+    aggregate_signals,
+    resolve_backtest_period,
+)
 from vnpy.strategy_manager.engine import _extract_target, _evaluate_backtest
 
 
@@ -350,6 +358,122 @@ class TestStrategy(AlphaStrategy):
 
     parameters: dict = engine.get_strategy_parameters("test")
     assert parameters["volume"]["default"] == 10
+
+
+# ----------------------------------------------------------------------
+# Backtest periods
+# ----------------------------------------------------------------------
+
+
+def build_minute_bars(base: datetime, count: int = 10) -> list[BarData]:
+    """
+    Build a deterministic minute bar series for the period tests.
+    """
+    bars: list[BarData] = []
+
+    for i in range(count):
+        price: float = 100 + i
+        bars.append(BarData(
+            symbol="TEST",
+            exchange=Exchange.SSE,
+            datetime=base + timedelta(minutes=i),
+            interval=Interval.MINUTE,
+            open_price=price,
+            high_price=price + 1,
+            low_price=price - 1,
+            close_price=price + 0.5,
+            volume=10,
+            turnover=10 * price,
+            gateway_name="TEST",
+        ))
+
+    return bars
+
+
+def test_resolve_backtest_period() -> None:
+    """
+    Every supported period must map to its stored interval and minutes.
+    """
+    assert resolve_backtest_period("5m") == ("5m", Interval.MINUTE, 5)
+    assert resolve_backtest_period("15m") == ("15m", Interval.MINUTE, 15)
+    assert resolve_backtest_period("1h") == ("1h", Interval.MINUTE, 60)
+    assert resolve_backtest_period(Interval.MINUTE) == ("1m", Interval.MINUTE, 1)
+    assert resolve_backtest_period(Interval.DAILY) == ("d", Interval.DAILY, 1)
+
+    with pytest.raises(StrategyError, match="不支持的K线周期"):
+        resolve_backtest_period("3m")
+
+
+def test_aggregate_bars_merges_minute_bars() -> None:
+    """
+    Minute bars of the same period must be merged into one bar.
+    """
+    base: datetime = datetime(2024, 1, 2, 9, 0)
+    result: list[BarData] = aggregate_bars(build_minute_bars(base), 5)
+
+    assert len(result) == 2
+
+    first: BarData = result[0]
+    assert first.datetime == base
+    assert first.open_price == 100
+    assert first.high_price == 105
+    assert first.low_price == 99
+    assert first.close_price == 104.5
+    assert first.volume == 50
+
+    second: BarData = result[1]
+    assert second.datetime == base + timedelta(minutes=5)
+    assert second.open_price == 105
+    assert second.close_price == 109.5
+
+
+def test_aggregated_lab_loads_aggregated_bars(tmp_path: Path) -> None:
+    """
+    The aggregated lab must aggregate the minute bars stored on disk.
+    """
+    lab_path: str = str(tmp_path.joinpath("lab"))
+    lab = AlphaLab(lab_path)
+
+    base: datetime = datetime(2024, 1, 2, 9, 0)
+    lab.save_bar_data(build_minute_bars(base))
+
+    aggregated = AggregatedLab(lab_path, 5)
+    loaded: list[BarData] = aggregated.load_bar_data(
+        "TEST.SSE",
+        Interval.MINUTE,
+        base,
+        base + timedelta(minutes=9)
+    )
+
+    assert len(loaded) == 2
+    assert loaded[0].datetime == base
+    assert loaded[0].close_price == 104.5
+    assert loaded[1].datetime == base + timedelta(minutes=5)
+    assert loaded[1].close_price == 109.5
+
+
+def test_aggregate_signals_aligns_to_period() -> None:
+    """
+    Signals must be moved to the start of the aggregated period.
+    """
+    frame: pl.DataFrame = pl.DataFrame({
+        "datetime": [
+            datetime(2024, 1, 2, 9, 1),
+            datetime(2024, 1, 2, 9, 4),
+            datetime(2024, 1, 2, 9, 6),
+        ],
+        "vt_symbol": ["TEST.SSE", "TEST.SSE", "TEST.SSE"],
+        "signal": [1.0, 2.0, 3.0],
+    })
+
+    result: pl.DataFrame = aggregate_signals(frame, 5)
+
+    assert result.height == 2
+    assert result["datetime"].to_list() == [
+        datetime(2024, 1, 2, 9, 0),
+        datetime(2024, 1, 2, 9, 5),
+    ]
+    assert result["signal"].to_list() == [2.0, 3.0]
 
 
 # ----------------------------------------------------------------------
