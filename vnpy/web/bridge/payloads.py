@@ -17,6 +17,7 @@ from vnpy.trader.event import (
     EVENT_TICK,
     EVENT_TRADE
 )
+from vnpy.trader.object import BarData
 
 
 # Mapping of the event type to the channel name used by the frontend
@@ -94,3 +95,22 @@ def get_vt_symbol(data: Any) -> str:
     """
     value: Any = getattr(data, "vt_symbol", "")
     return str(value) if value else ""
+
+
+def bar_to_kline(bar: BarData) -> dict[str, Any]:
+    """
+    Convert a bar into the payload format of the kline charts.
+    """
+    return {
+        "timestamp": int(bar.datetime.timestamp() * 1000),
+        "datetime": bar.datetime.isoformat(),
+        "vt_symbol": bar.vt_symbol,
+        "interval": bar.interval.value if bar.interval else "",
+        "open": bar.open_price,
+        "high": bar.high_price,
+        "low": bar.low_price,
+        "close": bar.close_price,
+        "volume": bar.volume,
+        "turnover": bar.turnover,
+        "open_interest": bar.open_interest,
+    }

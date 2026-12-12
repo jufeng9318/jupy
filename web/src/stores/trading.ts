@@ -17,8 +17,7 @@ export const useTradingStore = defineStore('trading', {
     offset: '',
     orderType: '限价',
     price: '',
-    volume: '',
-    priceDigits: 2
+    volume: ''
   }),
 
   actions: {
@@ -35,11 +34,6 @@ export const useTradingStore = defineStore('trading', {
     async loadContracts(): Promise<void> {
       const response = await client.get('/trading/contracts')
       this.contracts = response.data
-    },
-
-    async loadContract(vtSymbol: string): Promise<void> {
-      const response = await client.get(`/trading/contracts/${vtSymbol}`)
-      this.priceDigits = response.data.price_digits ?? 2
     },
 
     async connect(gatewayName: string, setting: any): Promise<void> {

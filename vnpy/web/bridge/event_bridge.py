@@ -14,6 +14,7 @@ from typing import Any
 
 from vnpy.event import Event, EventEngine
 
+from .bar_bridge import BarBridge
 from .hub import EventHub
 from .payloads import get_channel, get_vt_symbol, to_payload
 
@@ -46,6 +47,9 @@ class EventBridge:
 
         self.loop: asyncio.AbstractEventLoop | None = None
         self.event_engine: EventEngine | None = None
+
+        # The generator of the realtime candle series
+        self.bar_bridge: BarBridge = BarBridge(hub)
 
         # Latest tick of each symbol, flushed by the ticker task
         self.pending_ticks: dict[str, dict[str, Any]] = {}
@@ -88,6 +92,10 @@ class EventBridge:
         if channel == TICK_CHANNEL:
             vt_symbol: str = get_vt_symbol(event.data)
             payload: dict[str, Any] = to_payload(event.data)
+
+            # The bars are generated from every tick, so they are built
+            # before the ticks are throttled
+            self.bar_bridge.on_tick(event.data)
 
             self.loop.call_soon_threadsafe(self.queue_tick, vt_symbol, payload)
             return

@@ -205,17 +205,3 @@ def close_position(main_engine: MainEngine, payload: dict[str, Any]) -> dict[str
         "volume": abs(position.volume),
         "gateway_name": position.gateway_name,
     }
-
-
-def get_depth(tick: dict[str, Any]) -> dict[str, Any]:
-    """
-    Return the five level market depth of a tick.
-    """
-    return {
-        "bid_prices": [tick.get(f"bid_price_{i}", 0) for i in range(1, 6)],
-        "bid_volumes": [tick.get(f"bid_volume_{i}", 0) for i in range(1, 6)],
-        "ask_prices": [tick.get(f"ask_price_{i}", 0) for i in range(1, 6)],
-        "ask_volumes": [tick.get(f"ask_volume_{i}", 0) for i in range(1, 6)],
-        "last_price": tick.get("last_price", 0),
-        "pre_close": tick.get("pre_close", 0),
-    }

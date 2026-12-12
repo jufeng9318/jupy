@@ -7,9 +7,10 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from ..core.config import get_config
+from ..core.paths import get_user_lab_path
 from ..core.runtime import get_runtime
 from ..security.deps import get_current_user
-from ..services import trading_service
+from ..services import bar_service, trading_service
 from ..schemas.trading import (
     CancelAllRequest,
     CancelRequestModel,
@@ -115,6 +116,44 @@ def get_snapshot(
     Return the current snapshot of a monitoring channel.
     """
     return trading_service.get_snapshot(get_runtime().main_engine, channel)
+
+
+@router.get("/bars/{vt_symbol}")
+def get_bars(
+    vt_symbol: str,
+    interval: str = "1m",
+    source: str = "lab",
+    lab_name: str = "default",
+    count: int = 500,
+    user_id: str = Depends(get_current_user)
+) -> list[dict[str, Any]]:
+    """
+    Return the historical bars of a contract.
+    """
+    lab_path: str = ""
+
+    if source == bar_service.SOURCE_LAB:
+        try:
+            lab_path = str(get_user_lab_path(user_id, lab_name))
+        except ValueError as e:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(e)
+            ) from e
+
+    try:
+        return bar_service.load_bars(
+            vt_symbol,
+            interval=interval,
+            source=source,
+            lab_path=lab_path,
+            count=count
+        )
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e)
+        ) from e
 
 
 @router.get("/columns/{channel}")

@@ -87,6 +87,7 @@ export interface KlineBar {
   timestamp: number
   datetime: string
   vt_symbol: string
+  interval?: string
   open: number
   high: number
   low: number

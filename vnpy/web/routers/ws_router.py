@@ -31,6 +31,7 @@ VALID_CHANNELS: set[str] = {
     "account",
     "quote",
     "contract",
+    "bar",
 }
 
 
