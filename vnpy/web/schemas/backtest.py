@@ -14,7 +14,8 @@ class BacktestRequest(BaseModel):
     """
 
     strategy_name: str
-    lab_path: str
+    lab_path: str = ""
+    lab_name: str = ""
     vt_symbols: list[str] = Field(default_factory=list)
     interval: str = "d"
     start: datetime
@@ -25,17 +26,8 @@ class BacktestRequest(BaseModel):
     risk_free: float = 0
     annual_days: int = 240
     benchmark_symbol: str = ""
-
-
-class OptimizationParameter(BaseModel):
-    """
-    A single parameter of the optimization.
-    """
-
-    name: str
-    start: float
-    end: float | None = None
-    step: float | None = None
+    # Override the service wide time limit when greater than zero
+    timeout: int = 0
 
 
 class OptimizationRequest(BacktestRequest):
@@ -44,6 +36,5 @@ class OptimizationRequest(BacktestRequest):
     """
 
     target_name: str = "total_return"
-    parameters: list[OptimizationParameter] = Field(default_factory=list)
-    use_ga: bool = False
-    max_workers: int | None = None
+    # Parameter name to the list of values to enumerate
+    params: dict[str, list[Any]] = Field(default_factory=dict)

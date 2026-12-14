@@ -66,13 +66,28 @@ def get_default_setting(
 def connect(
     request: ConnectRequest,
     user_id: str = Depends(get_current_user)
-) -> dict[str, bool]:
+) -> dict[str, Any]:
     """
     Connect to a gateway.
     """
     check_trading_enabled()
-    trading_service.connect(get_runtime().main_engine, request.gateway_name, request.setting)
-    return {"ok": True}
+
+    try:
+        trading_service.connect(
+            get_runtime().main_engine,
+            request.gateway_name,
+            request.setting
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"连接{request.gateway_name}失败：{e}"
+        ) from e
+
+    return {
+        "ok": True,
+        "message": f"已提交{request.gateway_name}的连接请求，请查看日志确认结果"
+    }
 
 
 @router.get("/contracts")

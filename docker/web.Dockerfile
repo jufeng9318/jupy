@@ -55,6 +55,8 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY vnpy/ ./vnpy/
 
+# The web service runs without the desktop user interface, so the Qt
+# dependencies of the desktop extra are intentionally not installed.
 RUN python -m pip install --upgrade pip wheel \
     && python -m pip install ".[alpha,web]"
 

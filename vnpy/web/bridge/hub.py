@@ -103,18 +103,30 @@ class EventHub:
             elif channels:
                 subscriber.symbols.clear()
 
-    def dispatch(self, channel: str, vt_symbol: str, payload: dict[str, Any]) -> None:
+    def dispatch(
+        self,
+        channel: str,
+        vt_symbol: str,
+        payload: dict[str, Any],
+        key: str | None = None
+    ) -> None:
         """
         Deliver a payload to every interested subscriber.
+
+        ``vt_symbol`` is used for subscription filtering. ``key`` is the
+        primary key of the monitoring table and may differ from the
+        contract code for orders, trades and similar channels.
         """
         if not self.subscribers:
             return
+
+        message_key: str = key if key is not None else vt_symbol
 
         for subscriber in list(self.subscribers.values()):
             if subscriber.matches(channel, vt_symbol):
                 subscriber.put({
                     "type": channel,
-                    "key": vt_symbol,
+                    "key": message_key,
                     "data": payload
                 })
 

@@ -25,11 +25,15 @@ export interface StrategyParameter {
 export interface BacktestTask {
   task_id: string
   strategy_name: string
+  kind: string
+  optimization_id: string
   status: string
   percent: number
   message: string
   run_id: string
   error: string
+  completed: number
+  total: number
 }
 
 export interface BacktestRun {
@@ -44,6 +48,9 @@ export interface BacktestRun {
   max_ddpercent: number
   sharpe_ratio: number
   total_trade_count: number
+  lab_name?: string
+  optimization_id?: string
+  setting?: Record<string, any>
 }
 
 export interface MonitorColumn {

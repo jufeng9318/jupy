@@ -34,6 +34,7 @@
 </template>
 
 <script setup lang="ts">
+import { onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowDown } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
@@ -41,6 +42,19 @@ import { useAuthStore } from '@/stores/auth'
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+
+onMounted(async () => {
+  if (!auth.token || auth.profile) {
+    return
+  }
+
+  try {
+    await auth.fetchProfile()
+  } catch {
+    auth.logout()
+    router.push({ name: 'login' })
+  }
+})
 
 function onCommand(command: string): void {
   if (command === 'logout') {

@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import polars as pl
 import pytest
 from fastapi.testclient import TestClient
 
@@ -291,3 +292,34 @@ def test_bars_endpoint_rejects_unknown_source(client: TestClient, headers: dict[
     response = client.get("/api/trading/bars/ag.SHFE", headers=headers, params={"source": "unknown"})
 
     assert response.status_code == 400
+
+
+def test_daily_lab_cannot_be_shown_as_intraday(tmp_path: Path) -> None:
+    """
+    Daily bars must not be returned under a shorter interval label.
+    """
+    from vnpy.alpha.lab import AlphaLab
+
+    lab_path: Path = tmp_path.joinpath("lab")
+    lab: AlphaLab = AlphaLab(str(lab_path))
+
+    pl.DataFrame([{
+        "datetime": datetime(2020, 1, 2),
+        "open": 10.0,
+        "high": 11.0,
+        "low": 9.0,
+        "close": 10.5,
+        "volume": 1000.0,
+        "turnover": 10500.0,
+        "open_interest": 0.0,
+    }]).write_parquet(lab.daily_path.joinpath("600000.SSE.parquet"))
+
+    rows = bar_service.load_bars(
+        "600000.SSE",
+        interval="5m",
+        source="lab",
+        lab_path=str(lab_path),
+        count=10
+    )
+
+    assert rows == []

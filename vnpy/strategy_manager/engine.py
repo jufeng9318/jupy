@@ -32,7 +32,7 @@ from vnpy.alpha.lab import AlphaLab
 from vnpy.alpha.strategy import BacktestingEngine
 from vnpy.alpha.strategy.template import AlphaStrategy
 
-from .recorder import BacktestRecorder
+from .recorder import BacktestCancelled, BacktestRecorder
 
 
 STRATEGY_FILENAME: str = "strategies.json"
@@ -159,6 +159,34 @@ def aggregate_bars(bars: list[BarData], minutes: int) -> list[BarData]:
         )
 
     return result
+
+
+def compute_data_fingerprint(
+    lab: AlphaLab,
+    vt_symbols: list[str],
+    use_minute: bool
+) -> str:
+    """
+    Build a short fingerprint of the stored data used by a backtest.
+
+    The fingerprint only depends on the files and their modification time,
+    so a rerun can tell whether the underlying data has changed.
+    """
+    folder: Path = lab.minute_path if use_minute else lab.daily_path
+    digest = hashlib.sha1()
+
+    for vt_symbol in sorted(vt_symbols):
+        path: Path = folder.joinpath(f"{vt_symbol}.parquet")
+
+        if not path.exists():
+            continue
+
+        stat = path.stat()
+        digest.update(
+            f"{vt_symbol}:{stat.st_size}:{int(stat.st_mtime)}".encode()
+        )
+
+    return digest.hexdigest()[:16]
 
 
 def aggregate_signals(signal_df: pl.DataFrame, minutes: int) -> pl.DataFrame:
@@ -537,7 +565,9 @@ class StrategyManagerEngine(BaseEngine):
         annual_days: int = 240,
         benchmark_symbol: str = "",
         on_progress: Callable[[int, str], None] | None = None,
-        should_stop: Callable[[], bool] | None = None
+        should_stop: Callable[[], bool] | None = None,
+        lab_name: str = "",
+        optimization_id: str = ""
     ) -> dict:
         """
         Run a backtest and record the result.
@@ -594,10 +624,13 @@ class StrategyManagerEngine(BaseEngine):
         engine.on_progress = on_progress
         engine.should_stop = should_stop
 
+        source: str = self.read_source(name)
+
         meta: dict = {
             "strategy_name": name,
             "strategy_class": cls.__name__,
             "lab_path": str(lab_path),
+            "lab_name": lab_name,
             "signal_name": signal_name,
             "vt_symbols": list(vt_symbols),
             "interval": period_value,
@@ -608,6 +641,12 @@ class StrategyManagerEngine(BaseEngine):
             "annual_days": annual_days,
             "setting": merged_setting,
             "benchmark_symbol": benchmark_symbol,
+            "optimization_id": optimization_id,
+            "source": source,
+            "source_hash": hashlib.sha1(source.encode("utf-8")).hexdigest(),
+            "data_hash": compute_data_fingerprint(
+                lab, list(vt_symbols), base_interval != Interval.DAILY
+            ),
         }
 
         def task() -> tuple[dict, Any, list, list]:
@@ -615,7 +654,7 @@ class StrategyManagerEngine(BaseEngine):
             engine.run_backtesting()
 
             if engine.stop_requested():
-                raise StrategyError("回测已被用户取消")
+                raise BacktestCancelled("回测已被用户取消")
 
             engine.calculate_result()
             stats: dict = engine.calculate_statistics()
@@ -650,7 +689,9 @@ class StrategyManagerEngine(BaseEngine):
         benchmark_symbol: str = "",
         use_ga: bool = False,
         max_workers: int | None = None,
-        output: Callable[[str], None] = print
+        output: Callable[[str], None] = print,
+        lab_name: str = "",
+        optimization_id: str = ""
     ) -> list[dict]:
         """
         Run parameter optimization and record each result.
@@ -702,6 +743,7 @@ class StrategyManagerEngine(BaseEngine):
 
         # Persist each result as an immutable run record
         runs: list[dict] = []
+        source: str = self.read_source(name)
 
         for stats in raw_results:
             setting: dict = stats.pop("__setting__", {})
@@ -710,6 +752,7 @@ class StrategyManagerEngine(BaseEngine):
                 "strategy_name": name,
                 "strategy_class": cls.__name__,
                 "lab_path": str(lab_path),
+                "lab_name": lab_name,
                 "signal_name": signal_name,
                 "vt_symbols": list(vt_symbols),
                 "interval": interval_value,
@@ -721,6 +764,9 @@ class StrategyManagerEngine(BaseEngine):
                 "setting": setting,
                 "benchmark_symbol": benchmark_symbol,
                 "optimization_target": target_name,
+                "optimization_id": optimization_id,
+                "source": source,
+                "source_hash": hashlib.sha1(source.encode("utf-8")).hexdigest(),
             }
 
             run_id: str = self.recorder.generate_run_id()

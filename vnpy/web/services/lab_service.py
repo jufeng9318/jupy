@@ -55,19 +55,82 @@ DATETIME_FORMATS: tuple[str, ...] = (
 )
 
 
+INTERVAL_MINUTES: dict[str, int] = {
+    "1m": 1,
+    "5m": 5,
+    "15m": 15,
+    "1h": 60,
+}
+
+
+def parse_interval(interval: str) -> tuple[Interval, int]:
+    """
+    Parse an interval string into the lab interval and its length.
+
+    The lab only stores daily bars and minute bars, so the longer minute
+    periods are aggregated from the stored 1 minute bars.
+    """
+    key: str = interval.strip().lower()
+
+    if key == Interval.DAILY.value:
+        return Interval.DAILY, 0
+
+    if key in INTERVAL_MINUTES:
+        return Interval.MINUTE, INTERVAL_MINUTES[key]
+
+    raise ValueError(_("仅支持日线(d)、1m、5m、15m和1h"))
+
+
 def normalize_interval(interval: str) -> Interval:
     """
     Convert an interval string into the interval supported by the lab.
     """
-    try:
-        value: Interval = Interval(interval)
-    except ValueError as e:
-        raise ValueError(_("仅支持日线(d)和分钟线(1m)")) from e
-
-    if value not in (Interval.DAILY, Interval.MINUTE):
-        raise ValueError(_("仅支持日线(d)和分钟线(1m)"))
-
+    value, _minutes = parse_interval(interval)
     return value
+
+
+def aggregate_minute_bars(bars: list[BarData], minutes: int) -> list[BarData]:
+    """
+    Aggregate 1 minute bars into a longer period.
+    """
+    if minutes <= 1:
+        return bars
+
+    result: list[BarData] = []
+
+    for bar in bars:
+        epoch_minute: int = int(bar.datetime.timestamp() // 60)
+        bucket: int = epoch_minute - epoch_minute % minutes
+        bucket_dt: datetime = datetime.fromtimestamp(
+            bucket * 60,
+            tz=bar.datetime.tzinfo
+        )
+
+        if result and result[-1].datetime == bucket_dt:
+            last: BarData = result[-1]
+            last.high_price = max(last.high_price, bar.high_price)
+            last.low_price = min(last.low_price, bar.low_price)
+            last.close_price = bar.close_price
+            last.volume += bar.volume
+            last.turnover += bar.turnover
+            last.open_interest = bar.open_interest
+        else:
+            result.append(BarData(
+                symbol=bar.symbol,
+                exchange=bar.exchange,
+                datetime=bucket_dt,
+                interval=Interval.MINUTE,
+                volume=bar.volume,
+                turnover=bar.turnover,
+                open_interest=bar.open_interest,
+                open_price=bar.open_price,
+                high_price=bar.high_price,
+                low_price=bar.low_price,
+                close_price=bar.close_price,
+                gateway_name="",
+            ))
+
+    return result
 
 
 def validate_vt_symbol(vt_symbol: str) -> tuple[str, Exchange, str]:
@@ -202,7 +265,7 @@ def load_bars(
     Return the bar data of a contract in the klinecharts format.
     """
     _symbol, _exchange, vt_symbol = validate_vt_symbol(vt_symbol)
-    value: Interval = normalize_interval(interval)
+    value, minutes = parse_interval(interval)
 
     start_dt: datetime = parse_datetime(start) if start else datetime(1970, 1, 1)
     end_dt: datetime = parse_datetime(end) if end else datetime.now()
@@ -216,7 +279,7 @@ def load_bars(
         end_dt
     )
 
-    return [bar_to_kline(bar) for bar in bars]
+    return [bar_to_kline(bar) for bar in aggregate_minute_bars(bars, minutes)]
 
 
 def bar_to_kline(bar: BarData) -> dict[str, Any]:

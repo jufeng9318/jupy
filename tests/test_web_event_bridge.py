@@ -14,11 +14,11 @@ from fastapi.testclient import TestClient
 from vnpy.event import Event, EventEngine
 from vnpy.trader.constant import Exchange
 from vnpy.trader.event import EVENT_ORDER, EVENT_TICK
-from vnpy.trader.object import TickData
+from vnpy.trader.object import OrderData, TickData
 
 from vnpy.web.bridge.event_bridge import EventBridge
 from vnpy.web.bridge.hub import EventHub, Subscriber
-from vnpy.web.bridge.payloads import get_channel, to_payload
+from vnpy.web.bridge.payloads import get_channel, get_row_key, to_payload
 from vnpy.web.core.app import create_app
 from vnpy.web.core.config import WebConfig
 from vnpy.web.core.runtime import Runtime, set_runtime
@@ -135,6 +135,57 @@ def test_hub_dispatch_and_unsubscribe() -> None:
     hub.dispatch("tick", "rb2410.SHFE", {"last_price": 2})
 
     assert subscriber.queue.qsize() == 0
+
+
+def test_get_row_key_uses_channel_primary_key() -> None:
+    """
+    Orders and trades must keep their own identifiers.
+    """
+    order_payload: dict[str, Any] = {
+        "vt_symbol": "600000.SSE",
+        "vt_orderid": "SIM.1",
+    }
+    trade_payload: dict[str, Any] = {
+        "vt_symbol": "600000.SSE",
+        "vt_tradeid": "SIM.9",
+    }
+
+    assert get_row_key("order", order_payload, "600000.SSE") == "SIM.1"
+    assert get_row_key("trade", trade_payload, "600000.SSE") == "SIM.9"
+    assert get_row_key("tick", {"vt_symbol": "600000.SSE"}, "600000.SSE") == "600000.SSE"
+
+
+def test_event_bridge_keeps_distinct_order_keys() -> None:
+    """
+    Two orders of the same contract must not share the websocket key.
+    """
+    async def run() -> None:
+        hub: EventHub = EventHub()
+        bridge: EventBridge = EventBridge(hub)
+
+        subscriber: Subscriber = Subscriber()
+        subscriber.channels.add("order")
+        hub.subscribe(subscriber)
+
+        bridge.loop = asyncio.get_running_loop()
+
+        for orderid in ("1", "2"):
+            order = OrderData(
+                symbol="600000",
+                exchange=Exchange.SSE,
+                orderid=orderid,
+                gateway_name="SIM"
+            )
+            bridge.on_event(Event(EVENT_ORDER, order))
+
+        keys: list[str] = []
+        for _ in range(2):
+            message = await asyncio.wait_for(subscriber.queue.get(), timeout=2)
+            keys.append(str(message["key"]))
+
+        assert keys == ["SIM.1", "SIM.2"]
+
+    asyncio.run(run())
 
 
 def test_subscriber_queue_drops_oldest() -> None:

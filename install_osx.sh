@@ -25,5 +25,5 @@ ta-lib-exists || install-ta-lib
 $python -m pip install numpy==2.2.3 --index $pypi_index
 $python -m pip install ta-lib==0.6.4 --index $pypi_index
 
-# Install VeighNa
-$python -m pip install . --index $pypi_index
+# Install VeighNa with the desktop user interface
+$python -m pip install ".[desktop]" --index $pypi_index

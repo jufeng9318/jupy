@@ -272,3 +272,186 @@ def _current_user_id(client: TestClient, headers: dict[str, str]) -> str:
     """
     response = client.get("/api/auth/me", headers=headers)
     return response.json()["user_id"]
+
+
+def _write_daily_data(lab: AlphaLab) -> None:
+    """
+    Write the synthetic daily bars into a lab.
+    """
+    for symbol in SYMBOLS:
+        code: str = symbol.split(".")[0]
+        rows: list[dict] = []
+
+        for i in range(DAYS):
+            price: float = 100.0 + (i % 5) * 0.5 + (1 if code.endswith("1") else 0)
+
+            rows.append({
+                "datetime": BASE_DATE + timedelta(days=i),
+                "open": price,
+                "high": price + 1,
+                "low": price - 1,
+                "close": price,
+                "volume": 100000,
+                "turnover": 100000 * price,
+                "open_interest": 0.0,
+            })
+
+        pl.DataFrame(rows).write_parquet(lab.daily_path.joinpath(f"{symbol}.parquet"))
+
+
+def _wait_task(
+    client: TestClient,
+    headers: dict[str, str],
+    task_id: str,
+    timeout: float = 180
+) -> dict[str, Any]:
+    """
+    Wait for a task to reach a final state.
+    """
+    deadline: float = time.time() + timeout
+
+    while time.time() < deadline:
+        response = client.get(f"/api/backtests/tasks/{task_id}", headers=headers)
+        assert response.status_code == 200
+
+        state: dict[str, Any] = response.json()
+
+        if state["status"] in {"finished", "failed", "cancelled"}:
+            return state
+
+        time.sleep(0.5)
+
+    raise AssertionError("任务未在超时前完成")
+
+
+def _delete_all_runs(client: TestClient, headers: dict[str, str]) -> None:
+    """
+    Remove every archived run of the current user.
+    """
+    response = client.get("/api/backtests/runs", headers=headers)
+
+    for run in response.json():
+        client.delete(f"/api/backtests/runs/{run['run_id']}", headers=headers)
+
+
+def test_backtest_with_lab_name_and_rerun(
+    setup: tuple[TestClient, Path],
+    headers: dict[str, str]
+) -> None:
+    """
+    A backtest addressed by lab name must resolve the user lab and keep
+    the source snapshot and the data fingerprint.
+    """
+    client, _ = setup
+    user_id: str = _current_user_id(client, headers)
+
+    lab: AlphaLab = AlphaLab(str(web_paths.get_user_lab_path(user_id, "userlab")))
+    _write_daily_data(lab)
+
+    for symbol in SYMBOLS:
+        lab.add_contract_setting(
+            vt_symbol=symbol,
+            long_rate=0.0005,
+            short_rate=0.0005,
+            size=1,
+            pricetick=0.01
+        )
+
+    client.post("/api/strategies", json={
+        "name": "repro_demo",
+        "source": STRATEGY_SOURCE
+    }, headers=headers)
+
+    response = client.post("/api/backtests", json={
+        "strategy_name": "repro_demo",
+        "lab_name": "userlab",
+        "vt_symbols": SYMBOLS,
+        "interval": "d",
+        "start": BASE_DATE.isoformat(),
+        "end": (BASE_DATE + timedelta(days=DAYS - 1)).isoformat(),
+        "setting": {"volume": 10}
+    }, headers=headers)
+    assert response.status_code == 200, response.text
+
+    task_id: str = response.json()["task_id"]
+    state: dict[str, Any] = _wait_task(client, headers, task_id)
+    assert state["status"] == "finished", state
+
+    run_id: str = state["run_id"]
+    meta: dict[str, Any] = client.get(
+        f"/api/backtests/runs/{run_id}",
+        headers=headers
+    ).json()
+
+    assert meta["lab_name"] == "userlab"
+    assert meta["lab_path"] == str(web_paths.get_user_lab_path(user_id, "userlab"))
+    assert meta["source"] == STRATEGY_SOURCE
+    assert meta["source_hash"]
+    assert meta["data_hash"]
+
+    source: dict[str, str] = client.get(
+        f"/api/backtests/runs/{run_id}/source",
+        headers=headers
+    ).json()
+    assert source["source"] == STRATEGY_SOURCE
+    assert source["source_hash"] == meta["source_hash"]
+
+    # Rerun the archived configuration
+    response = client.post(f"/api/backtests/runs/{run_id}/rerun", headers=headers)
+    assert response.status_code == 200, response.text
+
+    rerun_state: dict[str, Any] = _wait_task(client, headers, response.json()["task_id"])
+    assert rerun_state["status"] == "finished", rerun_state
+    assert rerun_state["run_id"] != run_id
+
+    _delete_all_runs(client, headers)
+    assert client.get("/api/backtests/runs", headers=headers).json() == []
+
+
+def test_optimization_end_to_end(
+    setup: tuple[TestClient, Path],
+    headers: dict[str, str]
+) -> None:
+    """
+    Every parameter combination must be archived as an independent run.
+    """
+    client, lab_path = setup
+
+    client.post("/api/strategies", json={
+        "name": "optimization_demo",
+        "source": STRATEGY_SOURCE
+    }, headers=headers)
+
+    response = client.post("/api/backtests/optimize", json={
+        "strategy_name": "optimization_demo",
+        "lab_path": str(lab_path),
+        "vt_symbols": SYMBOLS,
+        "interval": "d",
+        "start": BASE_DATE.isoformat(),
+        "end": (BASE_DATE + timedelta(days=DAYS - 1)).isoformat(),
+        "target_name": "total_return",
+        "params": {"volume": [10, 20]}
+    }, headers=headers)
+    assert response.status_code == 200, response.text
+
+    task: dict[str, Any] = response.json()
+    assert task["kind"] == "optimization"
+    assert task["optimization_id"]
+
+    state: dict[str, Any] = _wait_task(client, headers, task["task_id"])
+    assert state["status"] == "finished", state
+    assert state["completed"] == 2
+    assert state["total"] == 2
+
+    response = client.get(
+        f"/api/backtests/optimizations/{task['optimization_id']}",
+        headers=headers
+    )
+    assert response.status_code == 200
+
+    runs: list[dict[str, Any]] = response.json()["runs"]
+    assert len(runs) == 2
+    assert {run["setting"]["volume"] for run in runs} == {10, 20}
+
+    _delete_all_runs(client, headers)
+    assert client.get("/api/backtests/runs", headers=headers).json() == []

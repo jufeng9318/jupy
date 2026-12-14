@@ -324,9 +324,9 @@ def load_bars(
         # The stored bars are merged into the requested period
         bars = aggregate_bars(bars, minutes)
     elif base_minutes > minutes:
-        # The stored bars are already longer than the requested period,
-        # so they cannot be split and are shown as they are
-        minutes = base_minutes
+        # Longer bars cannot be split into a shorter period. Returning
+        # them under the requested interval would mislabel the series.
+        return []
 
     # Keep the most recent bars of the series
     if len(bars) > count:

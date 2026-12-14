@@ -16,7 +16,7 @@ from vnpy.event import Event, EventEngine
 
 from .bar_bridge import BarBridge
 from .hub import EventHub
-from .payloads import get_channel, get_vt_symbol, to_payload
+from .payloads import get_channel, get_row_key, get_vt_symbol, to_payload
 
 
 # Channels that are throttled before being delivered
@@ -107,8 +107,9 @@ class EventBridge:
 
         symbol: str = get_vt_symbol(event.data)
         data: dict[str, Any] = to_payload(event.data)
+        key: str = get_row_key(channel, data, symbol)
 
-        self.loop.call_soon_threadsafe(self.hub.dispatch, channel, symbol, data)
+        self.loop.call_soon_threadsafe(self.hub.dispatch, channel, symbol, data, key)
 
     def queue_tick(self, vt_symbol: str, payload: dict[str, Any]) -> None:
         """

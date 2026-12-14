@@ -18,15 +18,18 @@ Layout under the trader directory:
             └── meta.json         # run configuration and outcome
 """
 
+import os
 import json
 import csv
+import time
 import uuid
 import shutil
 import traceback
 from pathlib import Path
 from datetime import datetime, date
 from typing import Any
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 import polars as pl
 
@@ -37,8 +40,61 @@ from vnpy.trader.utility import get_folder_path
 RUN_STATUS_RUNNING: str = "running"
 RUN_STATUS_SUCCESS: str = "success"
 RUN_STATUS_FAILED: str = "failed"
+RUN_STATUS_CANCELLED: str = "cancelled"
 
 INDEX_FILENAME: str = "index.json"
+
+
+class BacktestCancelled(Exception):
+    """
+    Raised when a running backtest is cancelled by the user.
+    """
+
+
+@contextmanager
+def _file_lock(path: Path) -> Iterator[None]:
+    """
+    Serialize the read-modify-write cycles of the index file across
+    processes.
+    """
+    lock_path: Path = path.with_name(f"{path.name}.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with open(lock_path, mode="a+b") as lock_file:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                lock_file.seek(0)
+                while True:
+                    try:
+                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+                        break
+                    except OSError:
+                        time.sleep(0.01)
+            else:
+                import fcntl
+
+                # The attributes below are only defined on posix platforms,
+                # an untyped alias keeps the check platform independent.
+                fcntl_any: Any = fcntl
+                fcntl_any.flock(lock_file.fileno(), fcntl_any.LOCK_EX)
+
+            yield
+        finally:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl_any = fcntl
+                    fcntl_any.flock(lock_file.fileno(), fcntl_any.LOCK_UN)
+            except OSError:
+                pass
 
 
 def _json_default(obj: Any) -> Any:
@@ -100,15 +156,28 @@ def to_jsonable(data: Any) -> Any:
 def write_json(path: Path, data: Any) -> None:
     """
     Write json file with a fallback encoder.
+
+    The content is written into a temporary file first and then moved into
+    place, so that a crash never leaves a truncated document behind.
     """
-    with open(path, mode="w+", encoding="UTF-8") as f:
-        json.dump(
-            to_jsonable(data),
-            f,
-            indent=4,
-            ensure_ascii=False,
-            default=_json_default
-        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    temp_path: Path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+
+    try:
+        with open(temp_path, mode="w+", encoding="UTF-8") as f:
+            json.dump(
+                to_jsonable(data),
+                f,
+                indent=4,
+                ensure_ascii=False,
+                default=_json_default
+            )
+
+        os.replace(temp_path, path)
+    finally:
+        if temp_path.exists():
+            temp_path.unlink(missing_ok=True)
 
 
 class BacktestRecorder:
@@ -170,16 +239,17 @@ class BacktestRecorder:
         """
         Insert or replace an index entry.
         """
-        runs: list[dict] = self.load_index()
+        with _file_lock(self.index_path):
+            runs: list[dict] = self.load_index()
 
-        for i, run in enumerate(runs):
-            if run.get("run_id") == entry.get("run_id"):
-                runs[i] = entry
-                break
-        else:
-            runs.insert(0, entry)
+            for i, run in enumerate(runs):
+                if run.get("run_id") == entry.get("run_id"):
+                    runs[i] = entry
+                    break
+            else:
+                runs.insert(0, entry)
 
-        self.save_index(runs)
+            self.save_index(runs)
 
     def get_run_dir(self, run_id: str) -> Path:
         """
@@ -264,6 +334,9 @@ class BacktestRecorder:
             "max_ddpercent": meta.get("max_ddpercent"),
             "sharpe_ratio": meta.get("sharpe_ratio"),
             "total_trade_count": meta.get("total_trade_count"),
+            "lab_name": meta.get("lab_name"),
+            "optimization_id": meta.get("optimization_id"),
+            "setting": meta.get("setting"),
         }
 
     def finish_run(
@@ -273,7 +346,8 @@ class BacktestRecorder:
         daily_df: pl.DataFrame | None = None,
         orders: list[OrderData] | None = None,
         trades: list[TradeData] | None = None,
-        error: str | None = None
+        error: str | None = None,
+        status: str | None = None
     ) -> dict:
         """
         Finalize a run by writing all artifacts and updating the index.
@@ -305,7 +379,9 @@ class BacktestRecorder:
 
         # Update meta
         meta["end_time"] = datetime.now().isoformat()
-        meta["status"] = RUN_STATUS_FAILED if error else RUN_STATUS_SUCCESS
+        meta["status"] = status or (
+            RUN_STATUS_FAILED if error else RUN_STATUS_SUCCESS
+        )
         meta["error"] = error
 
         for key, value in stats.items():
@@ -378,13 +454,42 @@ class BacktestRecorder:
         if run_dir.exists():
             shutil.rmtree(run_dir)
 
-        runs: list[dict] = self.load_index()
-        remaining: list[dict] = [r for r in runs if r.get("run_id") != run_id]
+        with _file_lock(self.index_path):
+            runs: list[dict] = self.load_index()
+            remaining: list[dict] = [r for r in runs if r.get("run_id") != run_id]
 
-        if len(remaining) != len(runs):
-            self.save_index(remaining)
+            if len(remaining) != len(runs):
+                self.save_index(remaining)
 
         return True
+
+
+def mark_stale_runs(base_path: str | Path, error: str) -> int:
+    """
+    Mark the runs left in the running state as failed.
+
+    A run in the running state can only be left behind by a process that
+    died without finalizing it, for example after a service restart.
+    """
+    recorder: BacktestRecorder = BacktestRecorder(base_path)
+    count: int = 0
+
+    for entry in recorder.load_index():
+        if entry.get("status") != RUN_STATUS_RUNNING:
+            continue
+
+        run_id: str = str(entry.get("run_id"))
+        meta: dict = recorder.load_run(run_id) or {}
+
+        meta["status"] = RUN_STATUS_FAILED
+        meta["error"] = error
+        meta["end_time"] = datetime.now().isoformat()
+
+        write_json(recorder.get_run_dir(run_id).joinpath("meta.json"), meta)
+        recorder.update_index(recorder.build_index_entry(meta))
+        count += 1
+
+    return count
 
 
 def run_with_recorder(
@@ -403,6 +508,10 @@ def run_with_recorder(
 
     try:
         stats, daily_df, orders, trades = task()
+    except BacktestCancelled as exc:
+        recorder.finish_run(run_id, status=RUN_STATUS_CANCELLED)
+        exc.run_id = run_id  # type: ignore[attr-defined]
+        raise
     except Exception:
         recorder.finish_run(run_id, error=traceback.format_exc())
         raise

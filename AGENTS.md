@@ -32,13 +32,17 @@ Qt 依赖（PySide6 / pyqtgraph）仅集中在 `vnpy/trader/ui`、`vnpy/chart`�
 
 - Python >= 3.10（推荐 3.13），支持 Windows / Ubuntu / macOS。
 - 必需依赖见 [pyproject.toml](pyproject.toml) 的 `dependencies`；策略管理与 Alpha 回测需要可选依赖组 `alpha`（`polars`、`scipy`、`scikit-learn`、`lightgbm`、`torch`、`pyarrow` 等）。
+- 桌面 Qt 界面依赖可选组 `desktop`（`PySide6`、`pyqtgraph`、`qdarkstyle`）。默认安装与 Docker Web 镜像都不安装 Qt，只有运行桌面界面、桌面示例或 Qt UI 测试时才需要安装该组。
 
 ```bash
 # 开发安装（推荐可编辑模式）
 python -m pip install -e .
 python -m pip install -e ".[alpha]"   # 使用 alpha / strategy_manager 时必须
 python -m pip install -e ".[web]"     # 使用 Web 接口时必须
+python -m pip install -e ".[desktop]" # 使用桌面 Qt 界面或桌面示例时必须
 python -m pip install -e ".[dev]"     # 类型存根与构建工具
+
+注意：`install.bat`、`install.sh`、`install_osx.sh` 面向桌面用户，安装的是 `.[desktop]`；Docker Web 镜像安装 `.[alpha,web]`，不包含 Qt。
 
 # 前端依赖与构建
 cd web && npm install && npm run build
@@ -90,7 +94,9 @@ Linux 上 ta-lib 需源码编译（见 `install.sh`）；Docker 镜像已内置�
 - 注册表：`<运行时目录>/strategy_manager/strategies.json`，条目包含 `name`、`module_name`、`class_name`、`file_path`、`setting`。
 - 策略源文件：`<运行时目录>/strategy_manager/strategies/<name>.py`；`module_name` 必须与文件名词干一致。
 - 动态加载：将策略目录加入 `sys.path`，`importlib.import_module` 后 `importlib.reload`，再校验类是否为 `AlphaStrategy` 子类。
-- 回测记录：`BacktestRecorder` 为每次运行创建独立目录，写入 `meta.json`、`stats.json`、`daily.parquet`、`orders.csv`、`trades.csv`，并维护 `runs/index.json`；失败的回测同样落盘并记录 `error`。
+- 回测记录：`BacktestRecorder` 为每次运行创建独立目录，写入 `meta.json`、`stats.json`、`daily.parquet`、`orders.csv`、`trades.csv`，并维护 `runs/index.json`；失败的回测同样落盘并记录 `error`。索引更新使用文件锁与原子写，服务重启时会把遗留的 `running` 记录标记为失败。
+- 可复现：`meta.json` 额外保存 `lab_name`、策略源码快照 `source`、`source_hash`、数据文件指纹 `data_hash`；Web 端可查看源码快照并基于原参数一键复跑。
+- 取消：用户取消时抛出 `BacktestCancelled`，记录状态为 `cancelled`，与失败状态区分。
 - 参数优化：使用 `run_bf_optimization` / `run_ga_optimization`，每个参数组合在子进程中执行一次完整回测，结果分别归档为独立 run。
 - UI 执行：`BacktestWorker`（`QThread`）运行回测，进度经 `engine.on_progress` 上报，取消经 `engine.should_stop` 在检查点生效。
 
@@ -101,12 +107,14 @@ Linux 上 ta-lib 需源码编译（见 `install.sh`）；Docker 镜像已内置�
 - 事件桥接：`EventBridge` 通过 `EventEngine.register_general` 一次性接管全部事件，用 `loop.call_soon_threadsafe` 送入 asyncio 侧；tick 与 log 在 asyncio 侧限流合并。
 - 订阅者模型：每个 WebSocket 连接持有一个 `Subscriber`（channel 集合 + symbol 集合 + 独立队列），队列满时丢弃最旧帧，慢客户端不阻塞其他连接。
 - 源码安全：`vnpy/web/security/ast_guard.py` 是用户源码进入系统的唯一闸门，在「保存源码」与「启动回测」两个入口强制执行。桌面的 `check_syntax` 只做 `ast.parse`，两者不可互相替代。
-- 回测隔离：一个回测一个 `spawn` 子进程，进度经 `multiprocessing.Queue`，取消经 `multiprocessing.Event`；子进程入口 `backtest_worker_entry` 必须定义在模块级。
+- 回测隔离：一个回测一个 `spawn` 子进程，进度经 `multiprocessing.Queue`，取消经 `multiprocessing.Event`；子进程入口 `backtest_worker_entry` 必须定义在模块级。参数优化同样在独立子进程中按参数组合顺序执行，每个组合归档为独立 run 并共享 `optimization_id`。
+- 回测超时：`BacktestService` 在进度轮询中检查超时，超时后先置位取消事件，仍未退出则终止子进程并标记失败。
 - 数据管理：`vnpy/web/routers/lab_router.py` 暴露 AlphaLab 数据概览、数据服务下载、CSV 导入导出与删除；前端 `web/src/views/DataManager.vue` 分为数据浏览、下载与导入、合约参数三个标签页；`lab_name` 与 `vt_symbol` 会进入文件路径，读写前必须经过 `sanitize_lab_name` / `validate_vt_symbol` 校验。
 - K 线行情：`vnpy/web/services/bar_service.py` 负责历史 K 线，数据源为用户 AlphaLab 或平台数据库，更长周期由 1 分钟线聚合；历史窗口以该合约最后一根 K 线为终点，已停止交易的合约同样可查。`vnpy/web/bridge/bar_bridge.py` 用 `BarGenerator` 从 tick 合成实时 1m/5m/15m K 线，经 `bar` 通道推送；前端 `web/src/stores/bar.ts` 合并历史与实时序列。
 - 多用户隔离：通过 `StrategyManagerEngine.__init__` 的可选 `base_path` 参数注入用户目录，不改动桌面端默认行为。
 - 实盘下单默认关闭，由 `VNPY_WEB_TRADING_ENABLED` 控制。
 - `uvicorn --workers` 必须为 1，交易平台状态保存在进程级单例中。
+- Web 后续迭代规格见 [.trae/documents/web-v1.1-research-platform-spec.md](.trae/documents/web-v1.1-research-platform-spec.md)（**无 Qt 可运行 + 替代桌面主路径** → 可信回测 → 模拟交易 → 自动运行 → 实盘）；架构迁移背景见 [.trae/documents/web-architecture-migration-plan.md](.trae/documents/web-architecture-migration-plan.md)。V1.1 要求默认安装可不依赖 PySide6，Qt 仅可作为可选 `desktop` extra 暂留。
 
 ## 5. 代码约定
 
@@ -143,6 +151,8 @@ Linux 上 ta-lib 需源码编译（见 `install.sh`）；Docker 镜像已内置�
 - 优化结果通过 `stats["__setting__"]` 回传参数组合，删除该字段会使结果无法归因。
 - 回测记录目录一经生成即视为不可变历史，删除应通过 `BacktestRecorder.delete_run`，不要只删目录而遗漏索引。
 - 取消回测是协作式的：仅在数据加载、回测循环等检查点生效，不能强制终止线程。
+- `runs/index.json` 的读改写必须通过 `BacktestRecorder.update_index` / `delete_run`（内含文件锁）；直接覆盖写会丢失并发任务。
+- 回测超时、服务重启留下的 `running` 记录会在启动时被标记为失败，不要依赖手动清理。
 - Web 端的回测子进程不继承父进程的运行时配置，`base_path` 等路径必须由父进程解析后通过 payload 传入。
 - `MainEngine.__init__` 会执行 `os.chdir(TRADER_DIR)`，进程内只能存在一个 `MainEngine` 实例。
 - `uvicorn --workers` 大于 1 会导致行情内存状态分裂，必须保持为 1。

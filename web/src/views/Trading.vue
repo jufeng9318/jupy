@@ -1,6 +1,30 @@
 <template>
   <div>
-    <el-row :gutter="16">
+    <el-card shadow="never" class="section">
+      <template #header>交易接口</template>
+
+      <el-form label-width="90px" size="small" class="gateway-form">
+        <el-form-item label="接口">
+          <el-select v-model="connectGateway" placeholder="请选择网关" @change="onGatewayChange">
+            <el-option v-for="item in trading.gateways" :key="item" :label="item" :value="item" />
+          </el-select>
+        </el-form-item>
+
+        <el-form-item v-for="key in Object.keys(connectSetting)" :key="key" :label="key">
+          <el-input v-model="connectSetting[key]" />
+        </el-form-item>
+
+        <el-form-item>
+          <el-button type="primary" :loading="connecting" :disabled="!auth.tradingEnabled" @click="onConnect">
+            连接
+          </el-button>
+        </el-form-item>
+
+        <el-alert v-if="!auth.tradingEnabled" type="warning" :closable="false" title="实盘交易未开启，无法连接交易接口" />
+      </el-form>
+    </el-card>
+
+    <el-row :gutter="16" class="section">
       <el-col :span="8">
         <el-card shadow="never" class="order-card">
           <template #header>交易下单</template>
@@ -101,7 +125,7 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import KlineChart from '@/components/KlineChart.vue'
 import Monitor from '@/views/Monitor.vue'
@@ -113,6 +137,37 @@ import { useTradingStore } from '@/stores/trading'
 const auth = useAuthStore()
 const barStore = useBarStore()
 const trading = useTradingStore()
+
+const connectGateway = ref('')
+const connectSetting = ref<Record<string, any>>({})
+const connecting = ref(false)
+
+async function onGatewayChange(): Promise<void> {
+  if (!connectGateway.value) {
+    connectSetting.value = {}
+    return
+  }
+
+  connectSetting.value = await trading.defaultSetting(connectGateway.value)
+}
+
+async function onConnect(): Promise<void> {
+  if (!connectGateway.value) {
+    ElMessage.warning('请选择网关')
+    return
+  }
+
+  connecting.value = true
+
+  try {
+    const message: string = await trading.connect(connectGateway.value, connectSetting.value)
+    ElMessage.success(message)
+  } catch (error) {
+    // The error is already reported by the http interceptor
+  } finally {
+    connecting.value = false
+  }
+}
 
 function currentVtSymbol(): string {
   if (!trading.symbol || !trading.exchange) {
@@ -189,6 +244,14 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.section {
+  margin-top: 16px;
+}
+
+.gateway-form {
+  max-width: 560px;
+}
+
 .order-card {
   height: 100%;
 }

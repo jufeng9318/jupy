@@ -46,12 +46,16 @@ class Runtime:
         self.strategy_engines: dict[str, StrategyManagerEngine] = {}
         self.strategy_locks: dict[str, asyncio.Lock] = {}
 
-        from ..services.backtest_service import BacktestService
+        from ..services.backtest_service import BacktestService, recover_stale_runs
 
         self.backtest_service: BacktestService = BacktestService(
             max_concurrent=self.config.max_concurrent_backtests,
             timeout=self.config.backtest_timeout
         )
+
+        # A run left in the running state was interrupted by a previous
+        # service process, so it cannot make progress anymore
+        recover_stale_runs(self.config.data_root)
 
     def register_optional_gateways(self) -> None:
         """

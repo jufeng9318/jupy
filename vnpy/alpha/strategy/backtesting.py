@@ -200,6 +200,9 @@ class BacktestingEngine:
         dts: list = list(self.dts)
         dts.sort()
 
+        if not dts:
+            raise ValueError("回测区间内没有可用的历史行情数据")
+
         logger.info("开始回放历史数据")
         total: int = len(dts)
 
@@ -213,7 +216,9 @@ class BacktestingEngine:
             except Exception:
                 logger.info("触发异常，回测终止")
                 logger.info(traceback.format_exc())
-                return
+                # Re-raise so the recorder marks the run as failed instead of
+                # treating a truncated replay as a successful backtest.
+                raise
 
             if i % 100 == 0:
                 self.report_progress(
@@ -386,7 +391,10 @@ class BacktestingEngine:
             else:
                 sharpe_ratio = 0
 
-            return_drawdown_ratio = -total_net_pnl / max_drawdown
+            if max_drawdown:
+                return_drawdown_ratio = -total_net_pnl / max_drawdown
+            else:
+                return_drawdown_ratio = 0
 
         # Output results
         logger.info("-" * 30)
@@ -645,6 +653,10 @@ class BacktestingEngine:
         self.datetime = dt
 
         bars: dict[str, BarData] = {}
+        # Only contracts with a real bar of the current datetime may be matched.
+        # Filled bars are kept for mark-to-market valuation only.
+        tradeable: set[str] = set()
+
         for vt_symbol in self.vt_symbols:
             last_bar = self.bars.get(vt_symbol, None)
             if last_bar:
@@ -659,6 +671,7 @@ class BacktestingEngine:
                 self.bars[vt_symbol] = bar
                 # Cache K-line data for strategy.on_bars update
                 bars[vt_symbol] = bar
+                tradeable.add(vt_symbol)
             # If not available, but there is contract data cached in the self.bars dictionary, use previous data to fill
             elif vt_symbol in self.bars:
                 old_bar: BarData = self.bars[vt_symbol]
@@ -675,15 +688,20 @@ class BacktestingEngine:
                 )
                 self.bars[vt_symbol] = fill_bar
 
-        self.cross_order()
+        self.cross_order(tradeable)
         self.strategy.on_bars(bars)
 
         self.update_daily_close(self.bars, dt)
 
-    def cross_order(self) -> None:
+    def cross_order(self, tradeable: set[str] | None = None) -> None:
         """Match limit orders"""
         for order in list(self.active_limit_orders.values()):
-            bar: BarData = self.bars[order.vt_symbol]
+            if tradeable is not None and order.vt_symbol not in tradeable:
+                continue
+
+            bar: BarData | None = self.bars.get(order.vt_symbol)
+            if bar is None:
+                continue
 
             long_cross_price: float = bar.low_price
             short_cross_price: float = bar.high_price

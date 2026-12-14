@@ -36,8 +36,9 @@ export const useTradingStore = defineStore('trading', {
       this.contracts = response.data
     },
 
-    async connect(gatewayName: string, setting: any): Promise<void> {
-      await client.post('/trading/connect', { gateway_name: gatewayName, setting })
+    async connect(gatewayName: string, setting: any): Promise<string> {
+      const response = await client.post('/trading/connect', { gateway_name: gatewayName, setting })
+      return response.data.message
     },
 
     async defaultSetting(gatewayName: string): Promise<any> {

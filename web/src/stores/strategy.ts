@@ -86,6 +86,28 @@ export const useStrategyStore = defineStore('strategy', {
       return response.data
     },
 
+    async startOptimization(payload: any): Promise<BacktestTask> {
+      const response = await client.post('/backtests/optimize', payload)
+      this.task = response.data
+      return response.data
+    },
+
+    async fetchOptimization(optimizationId: string): Promise<BacktestRun[]> {
+      const response = await client.get(`/backtests/optimizations/${optimizationId}`)
+      return response.data.runs
+    },
+
+    async rerun(runId: string): Promise<BacktestTask> {
+      const response = await client.post(`/backtests/runs/${runId}/rerun`)
+      this.task = response.data
+      return response.data
+    },
+
+    async fetchRunSource(runId: string): Promise<string> {
+      const response = await client.get(`/backtests/runs/${runId}/source`)
+      return response.data.source
+    },
+
     async fetchTask(taskId: string): Promise<BacktestTask> {
       const response = await client.get(`/backtests/tasks/${taskId}`)
       this.task = response.data

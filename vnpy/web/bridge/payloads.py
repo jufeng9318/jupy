@@ -97,6 +97,31 @@ def get_vt_symbol(data: Any) -> str:
     return str(value) if value else ""
 
 
+def get_row_key(channel: str, payload: dict[str, Any], vt_symbol: str = "") -> str:
+    """
+    Return the primary key used by the monitoring tables.
+
+    Tick and quote style channels are keyed by contract. Order, trade and
+    similar channels must use their own identifiers, otherwise multiple
+    rows of the same contract overwrite each other in the frontend.
+    """
+    from ..schemas.columns import get_data_key
+
+    data_key: str = get_data_key(channel)
+
+    if data_key:
+        value: Any = payload.get(data_key)
+        if value is not None and value != "":
+            return str(value)
+
+    if channel == "trade":
+        trade_id: Any = payload.get("vt_tradeid") or payload.get("tradeid")
+        if trade_id:
+            return str(trade_id)
+
+    return vt_symbol
+
+
 def bar_to_kline(bar: BarData) -> dict[str, Any]:
     """
     Convert a bar into the payload format of the kline charts.
