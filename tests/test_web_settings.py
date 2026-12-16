@@ -85,3 +85,48 @@ def test_connection_tests_restore_the_settings() -> None:
 
     for key, value in original.items():
         assert SETTINGS.get(key) == value
+
+
+def test_wechat_group_and_roundtrip(monkeypatch) -> None:
+    """
+    The wechat settings use their own file and expose desktop defaults.
+    """
+    assert settings_service.group_name("wechat.bot_id") == "wechat"
+
+    saved: dict[str, dict] = {}
+    monkeypatch.setattr(
+        settings_service,
+        "load_json",
+        lambda filename: dict(saved.get(filename, {}))
+    )
+    monkeypatch.setattr(
+        settings_service,
+        "save_json",
+        lambda filename, data: saved.__setitem__(filename, dict(data))
+    )
+
+    groups: dict = settings_service.get_settings()
+    wechat: dict = groups["wechat"]
+    assert wechat["wechat.base_url"]["value"] == "https://ilinkai.weixin.qq.com"
+    assert wechat["wechat.send_interval"]["value"] == 60
+    assert wechat["wechat.send_interval"]["type"] == "int"
+
+    settings_service.save_settings({
+        "wechat.bot_id": {"value": "bot-1", "type": "str"},
+        "wechat.send_interval": {"value": "30", "type": "int"}
+    })
+
+    wechat_file: dict = saved[settings_service.WECHAT_SETTING_FILENAME]
+    assert wechat_file["bot_id"] == "bot-1"
+    assert wechat_file["send_interval"] == 30
+    for key in saved[settings_service.SETTING_FILENAME]:
+        assert not key.startswith("wechat.")
+
+    monkeypatch.setattr(
+        settings_service,
+        "load_json",
+        lambda filename: dict(saved.get(filename, {}))
+    )
+    refreshed: dict = settings_service.get_settings()["wechat"]
+    assert refreshed["wechat.bot_id"]["value"] == "bot-1"
+    assert refreshed["wechat.send_interval"]["value"] == 30

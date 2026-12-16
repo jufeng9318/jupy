@@ -16,6 +16,7 @@ from ..schemas.trading import (
     CancelRequestModel,
     ClosePositionRequest,
     ConnectRequest,
+    DisconnectRequest,
     OrderCreate,
     SubscribeRequestModel
 )
@@ -87,6 +88,33 @@ def connect(
     return {
         "ok": True,
         "message": f"已提交{request.gateway_name}的连接请求，请查看日志确认结果"
+    }
+
+
+@router.post("/disconnect")
+def disconnect(
+    request: DisconnectRequest,
+    user_id: str = Depends(get_current_user)
+) -> dict[str, Any]:
+    """
+    Disconnect from a gateway.
+    """
+    check_trading_enabled()
+
+    try:
+        trading_service.disconnect(
+            get_runtime().main_engine,
+            request.gateway_name
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"断开{request.gateway_name}失败：{e}"
+        ) from e
+
+    return {
+        "ok": True,
+        "message": f"已断开{request.gateway_name}连接，请查看日志确认结果"
     }
 
 

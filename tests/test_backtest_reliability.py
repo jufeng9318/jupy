@@ -15,7 +15,7 @@ from vnpy.alpha.lab import AlphaLab
 from vnpy.alpha.strategy.backtesting import BacktestingEngine
 from vnpy.alpha.strategy.template import AlphaStrategy
 from vnpy.strategy_manager.engine import StrategyManagerEngine
-from vnpy.trader.constant import Interval
+from vnpy.trader.constant import Direction, Exchange, Interval, Offset
 from vnpy.trader.object import BarData, TradeData
 
 
@@ -244,3 +244,292 @@ def test_run_backtesting_raises_on_empty_dts() -> None:
 
     with pytest.raises(ValueError, match="没有可用的历史行情数据"):
         engine.run_backtesting()
+
+class _CaptureStrategy:
+    """Minimal strategy stub recording order and trade updates."""
+
+    def __init__(self) -> None:
+        self.orders: list = []
+        self.trades: list[TradeData] = []
+
+    def update_order(self, order: object) -> None:
+        self.orders.append(order)
+
+    def update_trade(self, trade: TradeData) -> None:
+        self.trades.append(trade)
+
+
+def build_rule_engine(
+    lab_path: Path,
+    price_limit: float | None = None,
+    slippage: float | None = None,
+    default_price_limit: float = 0.10,
+    default_slippage: float = 0.0
+) -> BacktestingEngine:
+    """
+    Create an engine with a single contract configured for market rule tests.
+    """
+    lab: AlphaLab = AlphaLab(str(lab_path))
+    lab.add_contract_setting(
+        "TEST.SSE",
+        long_rate=0.0001,
+        short_rate=0.0001,
+        size=1,
+        pricetick=0.01,
+        price_limit=price_limit,
+        slippage=slippage
+    )
+
+    engine: BacktestingEngine = BacktestingEngine(lab)
+    engine.set_parameters(
+        ["TEST.SSE"],
+        Interval.DAILY,
+        datetime(2024, 1, 1),
+        datetime(2024, 1, 31),
+        price_limit=default_price_limit,
+        slippage=default_slippage
+    )
+    return engine
+
+
+def make_bar(dt: datetime, open_price: float, high_price: float, low_price: float, close_price: float) -> BarData:
+    """
+    Build a daily bar of the test contract.
+    """
+    return BarData(
+        symbol="TEST",
+        exchange=Exchange.SSE,
+        datetime=dt,
+        open_price=open_price,
+        high_price=high_price,
+        low_price=low_price,
+        close_price=close_price,
+        gateway_name="BACKTESTING"
+    )
+
+
+def test_price_limit_blocks_one_word_boards(tmp_path: Path) -> None:
+    """Limit-up buys and limit-down sells must not fill on one word boards."""
+    engine: BacktestingEngine = build_rule_engine(tmp_path)
+    strategy: _CaptureStrategy = _CaptureStrategy()
+    engine.strategy = strategy
+    dt: datetime = datetime(2024, 1, 2)
+
+    engine.datetime = dt
+    engine.pre_closes["TEST.SSE"] = 10.0
+    engine.bars["TEST.SSE"] = make_bar(dt, 11.0, 11.0, 11.0, 11.0)
+    engine.send_order(strategy, "TEST.SSE", Direction.LONG, Offset.OPEN, 11.0, 100)
+    engine.cross_order({"TEST.SSE"})
+    assert not engine.trades
+
+    # A normal bar afterwards releases the pending buy order
+    dt2: datetime = datetime(2024, 1, 3)
+    engine.datetime = dt2
+    engine.pre_closes["TEST.SSE"] = 10.0
+    engine.bars["TEST.SSE"] = make_bar(dt2, 10.6, 10.8, 10.4, 10.7)
+    engine.cross_order({"TEST.SSE"})
+    assert len(engine.trades) == 1
+    trade: TradeData = next(iter(engine.trades.values()))
+    assert trade.price == pytest.approx(10.6)
+
+    # Limit-down one word board blocks a sell order
+    engine = build_rule_engine(tmp_path / "down")
+    strategy = _CaptureStrategy()
+    engine.strategy = strategy
+    engine.datetime = dt
+    engine.pre_closes["TEST.SSE"] = 10.0
+    engine.bars["TEST.SSE"] = make_bar(dt, 9.0, 9.0, 9.0, 9.0)
+    engine.send_order(strategy, "TEST.SSE", Direction.SHORT, Offset.CLOSE, 9.0, 100)
+    engine.cross_order({"TEST.SSE"})
+    assert not engine.trades
+
+    engine.datetime = dt2
+    engine.pre_closes["TEST.SSE"] = 10.0
+    engine.bars["TEST.SSE"] = make_bar(dt2, 9.5, 9.8, 9.2, 9.6)
+    engine.cross_order({"TEST.SSE"})
+    assert len(engine.trades) == 1
+    trade = next(iter(engine.trades.values()))
+    assert trade.price == pytest.approx(9.5)
+
+
+def test_first_bar_without_pre_close_is_not_limited(tmp_path: Path) -> None:
+    """The first bar has no previous close, so no price limit applies."""
+    engine: BacktestingEngine = build_rule_engine(tmp_path)
+    strategy: _CaptureStrategy = _CaptureStrategy()
+    engine.strategy = strategy
+    dt: datetime = datetime(2024, 1, 2)
+
+    engine.datetime = dt
+    engine.bars["TEST.SSE"] = make_bar(dt, 11.0, 11.0, 11.0, 11.0)
+    engine.send_order(strategy, "TEST.SSE", Direction.LONG, Offset.OPEN, 11.0, 100)
+    engine.cross_order({"TEST.SSE"})
+
+    assert len(engine.trades) == 1
+    trade: TradeData = next(iter(engine.trades.values()))
+    assert trade.price == pytest.approx(11.0)
+
+
+def test_contract_rule_overrides_and_disable_limit(tmp_path: Path) -> None:
+    """Per contract settings override defaults, and zero disables the limit."""
+    dt: datetime = datetime(2024, 1, 2)
+
+    engine: BacktestingEngine = build_rule_engine(tmp_path / "wide", price_limit=0.20)
+    strategy: _CaptureStrategy = _CaptureStrategy()
+    engine.strategy = strategy
+    engine.datetime = dt
+    engine.pre_closes["TEST.SSE"] = 10.0
+    engine.bars["TEST.SSE"] = make_bar(dt, 11.0, 11.2, 10.8, 11.0)
+    engine.send_order(strategy, "TEST.SSE", Direction.LONG, Offset.OPEN, 11.0, 100)
+    engine.cross_order({"TEST.SSE"})
+    assert len(engine.trades) == 1
+
+    engine = build_rule_engine(tmp_path / "unlimited", price_limit=0.0)
+    strategy = _CaptureStrategy()
+    engine.strategy = strategy
+    engine.datetime = dt
+    engine.pre_closes["TEST.SSE"] = 10.0
+    engine.bars["TEST.SSE"] = make_bar(dt, 11.0, 11.0, 11.0, 11.0)
+    engine.send_order(strategy, "TEST.SSE", Direction.LONG, Offset.OPEN, 11.0, 100)
+    engine.cross_order({"TEST.SSE"})
+    assert len(engine.trades) == 1
+
+
+def test_slippage_applied_and_clamped_to_price_limit(tmp_path: Path) -> None:
+    """Slippage moves the fill price and never exceeds the price limits."""
+    dt: datetime = datetime(2024, 1, 2)
+
+    engine: BacktestingEngine = build_rule_engine(tmp_path / "slip", slippage=0.001)
+    strategy: _CaptureStrategy = _CaptureStrategy()
+    engine.strategy = strategy
+    engine.datetime = dt
+    engine.pre_closes["TEST.SSE"] = 10.0
+    engine.bars["TEST.SSE"] = make_bar(dt, 10.9, 10.95, 10.8, 10.9)
+    engine.send_order(strategy, "TEST.SSE", Direction.LONG, Offset.OPEN, 11.0, 100)
+    engine.cross_order({"TEST.SSE"})
+    trade: TradeData = next(iter(engine.trades.values()))
+    assert trade.price == pytest.approx(10.91)
+
+    # Slippage pushing above the limit up price is clamped
+    engine = build_rule_engine(tmp_path / "clamp", slippage=0.01)
+    strategy = _CaptureStrategy()
+    engine.strategy = strategy
+    engine.datetime = dt
+    engine.pre_closes["TEST.SSE"] = 10.0
+    engine.bars["TEST.SSE"] = make_bar(dt, 10.99, 11.0, 10.98, 11.0)
+    engine.send_order(strategy, "TEST.SSE", Direction.LONG, Offset.OPEN, 11.0, 100)
+    engine.cross_order({"TEST.SSE"})
+    trade = next(iter(engine.trades.values()))
+    assert trade.price == pytest.approx(11.0)
+
+    # Sell fills use (1 - slippage)
+    engine = build_rule_engine(tmp_path / "sell", slippage=0.01)
+    strategy = _CaptureStrategy()
+    engine.strategy = strategy
+    engine.datetime = dt
+    engine.pre_closes["TEST.SSE"] = 10.0
+    engine.bars["TEST.SSE"] = make_bar(dt, 10.0, 10.1, 9.9, 10.0)
+    engine.send_order(strategy, "TEST.SSE", Direction.SHORT, Offset.CLOSE, 9.9, 100)
+    engine.cross_order({"TEST.SSE"})
+    trade = next(iter(engine.trades.values()))
+    assert trade.price == pytest.approx(9.9)
+
+
+def test_set_parameters_reads_contract_rule_overrides(tmp_path: Path) -> None:
+    """Contract settings override defaults while others fall back to them."""
+    lab: AlphaLab = AlphaLab(str(tmp_path))
+    lab.add_contract_setting(
+        "AAA.SSE", long_rate=0.0001, short_rate=0.0001, size=1, pricetick=0.01,
+        price_limit=0.20, slippage=0.0005
+    )
+    lab.add_contract_setting(
+        "BBB.SSE", long_rate=0.0001, short_rate=0.0001, size=1, pricetick=0.01
+    )
+
+    engine: BacktestingEngine = BacktestingEngine(lab)
+    engine.set_parameters(
+        ["AAA.SSE", "BBB.SSE"],
+        Interval.DAILY,
+        datetime(2024, 1, 1),
+        datetime(2024, 1, 31),
+        price_limit=0.05,
+        slippage=0.002
+    )
+
+    assert engine.price_limits["AAA.SSE"] == pytest.approx(0.20)
+    assert engine.slippages["AAA.SSE"] == pytest.approx(0.0005)
+    assert engine.price_limits["BBB.SSE"] == pytest.approx(0.05)
+    assert engine.slippages["BBB.SSE"] == pytest.approx(0.002)
+
+    engine.set_parameters(
+        ["BBB.SSE"],
+        Interval.DAILY,
+        datetime(2024, 1, 1),
+        datetime(2024, 1, 31)
+    )
+    assert engine.price_limits["BBB.SSE"] == pytest.approx(0.10)
+    assert engine.slippages["BBB.SSE"] == pytest.approx(0.0)
+
+
+def test_known_answer_stock_and_futures_round_trip(tmp_path: Path) -> None:
+    """Manual check of fill dates, prices and commissions for stock and futures."""
+    dt: datetime = datetime(2024, 1, 2)
+    dt2: datetime = datetime(2024, 1, 3)
+
+    # Stock: size 100, rate 0.0003 on both sides
+    lab: AlphaLab = AlphaLab(str(tmp_path / "stock"))
+    lab.add_contract_setting("STOCK.SSE", 0.0003, 0.0003, 100, 0.01)
+
+    engine: BacktestingEngine = BacktestingEngine(lab)
+    engine.set_parameters(["STOCK.SSE"], Interval.DAILY, datetime(2024, 1, 1), datetime(2024, 1, 31))
+    strategy: _CaptureStrategy = _CaptureStrategy()
+    engine.strategy = strategy
+    initial_cash: float = engine.capital
+
+    engine.datetime = dt
+    engine.pre_closes["STOCK.SSE"] = 10.0
+    engine.bars["STOCK.SSE"] = make_bar(dt, 10.5, 10.8, 10.4, 10.6)
+    engine.send_order(strategy, "STOCK.SSE", Direction.LONG, Offset.OPEN, 10.5, 100)
+    engine.cross_order({"STOCK.SSE"})
+    assert len(engine.trades) == 1
+    assert next(iter(engine.trades.values())).datetime == dt
+    assert engine.cash == pytest.approx(initial_cash - 10.5 * 100 * 100 - 10.5 * 100 * 100 * 0.0003)
+
+    engine.datetime = dt2
+    engine.pre_closes["STOCK.SSE"] = 10.6
+    engine.bars["STOCK.SSE"] = make_bar(dt2, 11.5, 11.8, 11.4, 11.6)
+    engine.send_order(strategy, "STOCK.SSE", Direction.SHORT, Offset.CLOSE, 11.5, 100)
+    engine.cross_order({"STOCK.SSE"})
+    assert len(engine.trades) == 2
+    assert engine.cash == pytest.approx(
+        initial_cash - 10.5 * 100 * 100 - 10.5 * 100 * 100 * 0.0003
+        + 11.5 * 100 * 100 - 11.5 * 100 * 100 * 0.0003
+    )
+
+    # Futures: size 300, rate 0.000023, price limit disabled
+    futures_lab: AlphaLab = AlphaLab(str(tmp_path / "futures"))
+    futures_lab.add_contract_setting("FUT.CFFEX", 0.000023, 0.000023, 300, 0.2, price_limit=0.0)
+
+    engine = BacktestingEngine(futures_lab)
+    engine.set_parameters(["FUT.CFFEX"], Interval.DAILY, datetime(2024, 1, 1), datetime(2024, 1, 31))
+    strategy = _CaptureStrategy()
+    engine.strategy = strategy
+    initial_cash = engine.capital
+
+    engine.datetime = dt
+    engine.bars["FUT.CFFEX"] = make_bar(dt, 3500.0, 3510.0, 3490.0, 3505.0)
+    engine.send_order(strategy, "FUT.CFFEX", Direction.LONG, Offset.OPEN, 3500.0, 1)
+    engine.cross_order({"FUT.CFFEX"})
+    trade: TradeData = next(iter(engine.trades.values()))
+    assert trade.price == pytest.approx(3500.0)
+    assert engine.cash == pytest.approx(initial_cash - 3500.0 * 300 - 3500.0 * 300 * 0.000023)
+
+    engine.datetime = dt2
+    engine.pre_closes["FUT.CFFEX"] = 3505.0
+    engine.bars["FUT.CFFEX"] = make_bar(dt2, 3510.0, 3520.0, 3500.0, 3515.0)
+    engine.send_order(strategy, "FUT.CFFEX", Direction.SHORT, Offset.CLOSE, 3510.0, 1)
+    engine.cross_order({"FUT.CFFEX"})
+    assert len(engine.trades) == 2
+    assert engine.cash == pytest.approx(
+        initial_cash - 3500.0 * 300 - 3500.0 * 300 * 0.000023
+        + 3510.0 * 300 - 3510.0 * 300 * 0.000023
+    )

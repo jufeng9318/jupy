@@ -65,7 +65,7 @@ async def run_backtest(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=e.build_message()
         ) from e
-    except FileNotFoundError as e:
+    except (FileNotFoundError, ValueError) as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e)
@@ -325,7 +325,7 @@ async def rerun(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=e.build_message()
         ) from e
-    except FileNotFoundError as e:
+    except (FileNotFoundError, ValueError) as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e)

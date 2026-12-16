@@ -88,6 +88,7 @@ Linux 上 ta-lib 需源码编译（见 `install.sh`）；Docker 镜像已内置�
 - `vnpy.alpha.strategy.BacktestingEngine` 负责加载数据、逐 bar 驱动策略、撮合、统计；`AlphaStrategy` 子类实现 `on_init`、`on_bars`、`on_trade`。
 - 策略参数通过 `setting` 字典按类属性名注入；未知参数会被模板静默忽略，因此策略管理模块在回测前调用 `validate_setting` 显式报错。
 - 信号 DataFrame 的 schema 为 `datetime`、`vt_symbol`、`signal`，可通过 `AlphaLab.save_signal` / `load_signal` 存取。
+- 撮合规则：`set_parameters` 接收 `price_limit`（默认 0.10，按 A 股主板近似）与 `slippage`（默认 0），合约参数中的同名可选字段可逐合约覆盖，`price_limit=0` 关闭涨跌停；首根无前收盘价的 K 线不限制涨跌停。假设与简化项见 `docs/community/app/web_interface.md`。
 
 ### 策略管理模块
 
@@ -109,6 +110,9 @@ Linux 上 ta-lib 需源码编译（见 `install.sh`）；Docker 镜像已内置�
 - 源码安全：`vnpy/web/security/ast_guard.py` 是用户源码进入系统的唯一闸门，在「保存源码」与「启动回测」两个入口强制执行。桌面的 `check_syntax` 只做 `ast.parse`，两者不可互相替代。
 - 回测隔离：一个回测一个 `spawn` 子进程，进度经 `multiprocessing.Queue`，取消经 `multiprocessing.Event`；子进程入口 `backtest_worker_entry` 必须定义在模块级。参数优化同样在独立子进程中按参数组合顺序执行，每个组合归档为独立 run 并共享 `optimization_id`。
 - 回测超时：`BacktestService` 在进度轮询中检查超时，超时后先置位取消事件，仍未退出则终止子进程并标记失败。
+- 回测前校验：`BacktestService.start` 与 `start_optimization` 通过 `validate_contract_settings` 检查合约参数的 `long_rate`/`short_rate`/`size`/`pricetick`，缺失或不完整时返回 400。
+- 交易替代：`trading_router` 提供连接/断开网关（断开需 `VNPY_WEB_TRADING_ENABLED=1`）、合约查询（`flt` 大小写不敏感匹配并返回 `price_digits`）与活动委托列；前端交易页含合约查询与断开按钮，监控面板支持活动委托、单笔撤单与持仓回填平仓。
+- 微信配置：`settings_service` 将 `wechat.*` 字段独立保存到 `wechat_setting.json`，与桌面 `WechatEngine` 一致；V1.1 仅提供配置与说明。
 - 数据管理：`vnpy/web/routers/lab_router.py` 暴露 AlphaLab 数据概览、数据服务下载、CSV 导入导出与删除；前端 `web/src/views/DataManager.vue` 分为数据浏览、下载与导入、合约参数三个标签页；`lab_name` 与 `vt_symbol` 会进入文件路径，读写前必须经过 `sanitize_lab_name` / `validate_vt_symbol` 校验。
 - K 线行情：`vnpy/web/services/bar_service.py` 负责历史 K 线，数据源为用户 AlphaLab 或平台数据库，更长周期由 1 分钟线聚合；历史窗口以该合约最后一根 K 线为终点，已停止交易的合约同样可查。`vnpy/web/bridge/bar_bridge.py` 用 `BarGenerator` 从 tick 合成实时 1m/5m/15m K 线，经 `bar` 通道推送；前端 `web/src/stores/bar.ts` 合并历史与实时序列。
 - 多用户隔离：通过 `StrategyManagerEngine.__init__` 的可选 `base_path` 参数注入用户目录，不改动桌面端默认行为。

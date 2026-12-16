@@ -9,6 +9,14 @@
         :label="groupLabels[group] || group"
         :name="group"
       >
+        <el-alert
+          v-if="group === 'wechat'"
+          type="info"
+          :closable="false"
+          class="wechat-tip"
+          title="微信推送配置保存在 wechat_setting.json；扫码绑定与后台异步发送将在后续版本提供"
+        />
+
         <el-form label-width="220px" size="small" class="form">
           <el-form-item v-for="(entry, field) in entries" :key="field" :label="`${field} <${entry.type}>`">
             <el-select v-if="entry.type === 'bool'" v-model="entry.value" style="width: 200px">
@@ -48,7 +56,8 @@ const groupLabels: Record<string, string> = {
   log: '日志设置',
   email: '邮件设置',
   datafeed: '数据服务',
-  database: '数据库'
+  database: '数据库',
+  wechat: '微信推送'
 }
 
 const testableGroups: string[] = ['datafeed', 'database', 'email']
@@ -89,5 +98,10 @@ onMounted(async () => {
 <style scoped>
 .form {
   max-width: 720px;
+}
+
+.wechat-tip {
+  max-width: 720px;
+  margin-bottom: 12px;
 }
 </style>

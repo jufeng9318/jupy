@@ -28,6 +28,8 @@ class ContractSettingRequest(BaseModel):
     short_rate: float = 0
     size: float = 1
     pricetick: float = 0.01
+    price_limit: float | None = None
+    slippage: float | None = None
 
 
 def resolve_lab_path(user_id: str, lab_name: str = "default") -> str:
@@ -246,7 +248,9 @@ def set_contract(
             request.long_rate,
             request.short_rate,
             request.size,
-            request.pricetick
+            request.pricetick,
+            request.price_limit,
+            request.slippage
         )
     except ValueError as e:
         raise handle_lab_error(e) from e

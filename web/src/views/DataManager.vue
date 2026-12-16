@@ -134,6 +134,8 @@
             <el-table-column prop="short_rate" label="空头费率" />
             <el-table-column prop="size" label="合约乘数" />
             <el-table-column prop="pricetick" label="最小变动价位" />
+            <el-table-column prop="price_limit" label="涨跌停比例" />
+            <el-table-column prop="slippage" label="滑点" />
           </el-table>
           <el-empty v-else description="暂无合约参数" />
         </el-card>
@@ -162,10 +164,34 @@
               <el-input-number v-model="contractForm.pricetick" :step="0.01" :precision="4" :min="0" />
             </el-form-item>
 
+            <el-form-item label="涨跌停比例">
+              <el-input-number
+                v-model="contractForm.price_limit"
+                :step="0.01"
+                :precision="2"
+                :min="0"
+                :value-on-clear="null"
+                placeholder="默认 0.10"
+              />
+            </el-form-item>
+
+            <el-form-item label="滑点">
+              <el-input-number
+                v-model="contractForm.slippage"
+                :step="0.0001"
+                :precision="4"
+                :min="0"
+                :value-on-clear="null"
+                placeholder="默认 0"
+              />
+            </el-form-item>
+
             <el-form-item>
               <el-button type="primary" @click="onSaveContract">保存</el-button>
             </el-form-item>
           </el-form>
+
+          <div class="hint">涨跌停比例与滑点留空时使用默认值（涨跌停 0.10，滑点 0）；涨跌停比例设为 0 表示不限制。</div>
         </el-card>
       </el-tab-pane>
     </el-tabs>
@@ -206,12 +232,22 @@ const importing = ref(false)
 
 const contracts = ref<Record<string, ContractSetting>>({})
 const contractRows = computed(() => Object.entries(contracts.value).map(([vt_symbol, setting]) => ({ vt_symbol, ...setting })))
-const contractForm = ref<{ vt_symbol: string; long_rate: number; short_rate: number; size: number; pricetick: number }>({
+const contractForm = ref<{
+  vt_symbol: string
+  long_rate: number
+  short_rate: number
+  size: number
+  pricetick: number
+  price_limit: number | null
+  slippage: number | null
+}>({
   vt_symbol: '',
   long_rate: 0.0003,
   short_rate: 0.0003,
   size: 10,
-  pricetick: 0.01
+  pricetick: 0.01,
+  price_limit: null,
+  slippage: null
 })
 
 function toLocalIso(value: Date): string {

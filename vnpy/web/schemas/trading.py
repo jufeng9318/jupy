@@ -62,3 +62,11 @@ class ConnectRequest(BaseModel):
 
     gateway_name: str
     setting: dict = Field(default_factory=dict)
+
+
+class DisconnectRequest(BaseModel):
+    """
+    Request of disconnecting from a gateway.
+    """
+
+    gateway_name: str

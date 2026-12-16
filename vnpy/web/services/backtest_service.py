@@ -45,6 +45,45 @@ STATUS_CANCELLED: str = "cancelled"
 KIND_BACKTEST: str = "backtest"
 KIND_OPTIMIZATION: str = "optimization"
 
+# Required keys of a contract setting
+CONTRACT_SETTING_KEYS: tuple[str, ...] = (
+    "long_rate",
+    "short_rate",
+    "size",
+    "pricetick"
+)
+
+
+def validate_contract_settings(lab_path: str, vt_symbols: list[str]) -> None:
+    """
+    Ensure the contract settings required by the backtest exist.
+    """
+    from vnpy.alpha.lab import AlphaLab
+
+    lab: AlphaLab = AlphaLab(lab_path)
+    settings: dict = lab.load_contract_setttings()
+
+    missing: list[str] = []
+    invalid: list[str] = []
+
+    for vt_symbol in vt_symbols:
+        setting: dict | None = settings.get(vt_symbol)
+
+        if setting is None:
+            missing.append(vt_symbol)
+        elif any(key not in setting for key in CONTRACT_SETTING_KEYS):
+            invalid.append(vt_symbol)
+
+    if missing:
+        raise ValueError(
+            f"缺少合约参数配置：{'、'.join(missing)}，请先在数据管理-合约参数中补充"
+        )
+
+    if invalid:
+        raise ValueError(
+            f"合约参数配置不完整：{'、'.join(invalid)}，请检查费率和最小变动价位"
+        )
+
 
 class BacktestTask:
     """
@@ -194,10 +233,13 @@ class BacktestService:
             task.timeout = int(request["timeout"])
 
         try:
+            lab_path: str = self.resolve_lab_path(user_id, request)
+            validate_contract_settings(lab_path, request["vt_symbols"])
+
             payload: dict[str, Any] = build_payload(
                 user_id=user_id,
                 name=request["name"],
-                lab_path=self.resolve_lab_path(user_id, request),
+                lab_path=lab_path,
                 vt_symbols=request["vt_symbols"],
                 interval=request["interval"],
                 start=request["start"],
@@ -243,10 +285,13 @@ class BacktestService:
         )
 
         try:
+            lab_path: str = self.resolve_lab_path(user_id, request)
+            validate_contract_settings(lab_path, request["vt_symbols"])
+
             payload: dict[str, Any] = build_optimization_payload(
                 user_id=user_id,
                 name=request["name"],
-                lab_path=self.resolve_lab_path(user_id, request),
+                lab_path=lab_path,
                 vt_symbols=request["vt_symbols"],
                 interval=request["interval"],
                 start=request["start"],

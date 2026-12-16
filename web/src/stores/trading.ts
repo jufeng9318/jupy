@@ -31,14 +31,25 @@ export const useTradingStore = defineStore('trading', {
       this.exchanges = response.data
     },
 
-    async loadContracts(): Promise<void> {
-      const response = await client.get('/trading/contracts')
+    async loadContracts(flt: string = ''): Promise<void> {
+      const response = await client.get('/trading/contracts', { params: { flt } })
       this.contracts = response.data
     },
 
     async connect(gatewayName: string, setting: any): Promise<string> {
       const response = await client.post('/trading/connect', { gateway_name: gatewayName, setting })
       return response.data.message
+    },
+
+    async disconnect(gatewayName: string): Promise<string> {
+      const response = await client.post('/trading/disconnect', { gateway_name: gatewayName })
+      return response.data.message
+    },
+
+    async cancelOrder(vtOrderId: string): Promise<void> {
+      await client.post(`/trading/orders/${encodeURIComponent(vtOrderId)}/cancel`, {
+        vt_orderid: vtOrderId
+      })
     },
 
     async defaultSetting(gatewayName: string): Promise<any> {

@@ -3,9 +3,14 @@ Tests of the backtest scheduling service of the web service.
 """
 
 import asyncio
+import json
 from datetime import datetime
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from vnpy.alpha.lab import AlphaLab
 from vnpy.web.services import backtest_service as bs
 
 
@@ -21,6 +26,7 @@ def test_concurrency_slot_covers_whole_task() -> None:
             patch.object(bs, "StrategyManagerEngine", return_value=fake_engine),
             patch.object(bs, "assert_safe"),
             patch.object(bs, "get_user_strategy_manager_path", return_value="/tmp"),
+            patch.object(bs, "validate_contract_settings"),
             patch.object(bs.multiprocessing, "get_context") as get_context,
             patch.object(bs.threading, "Thread") as thread_cls,
         ):
@@ -58,3 +64,23 @@ def test_concurrency_slot_covers_whole_task() -> None:
             assert first["task_id"] != second["task_id"]
 
     asyncio.run(run())
+
+
+def test_validate_contract_settings(tmp_path: Path) -> None:
+    """
+    Missing or incomplete contract settings must be rejected before running.
+    """
+    with pytest.raises(ValueError, match="缺少合约参数配置"):
+        bs.validate_contract_settings(str(tmp_path), ["600000.SSE"])
+
+    lab: AlphaLab = AlphaLab(str(tmp_path))
+    lab.add_contract_setting("600000.SSE", 0.0001, 0.0001, 100, 0.01)
+    bs.validate_contract_settings(str(tmp_path), ["600000.SSE"])
+
+    path: Path = tmp_path / "contract.json"
+    contracts: dict = json.loads(path.read_text(encoding="UTF-8"))
+    contracts["600000.SSE"].pop("pricetick")
+    path.write_text(json.dumps(contracts), encoding="UTF-8")
+
+    with pytest.raises(ValueError, match="合约参数配置不完整"):
+        bs.validate_contract_settings(str(tmp_path), ["600000.SSE"])

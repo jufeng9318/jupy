@@ -1,5 +1,14 @@
 <template>
-  <el-table :data="rows" size="small" border stripe height="100%" empty-text="暂无数据">
+  <el-table
+    :data="rows"
+    size="small"
+    border
+    stripe
+    height="100%"
+    highlight-current-row
+    empty-text="暂无数据"
+    @row-click="onRowClick"
+  >
     <el-table-column
       v-for="column in columns"
       :key="column.field"
@@ -19,6 +28,14 @@ const props = defineProps<{
   columns: MonitorColumn[]
   rows: RowData[]
 }>()
+
+const emit = defineEmits<{
+  (e: 'row-click', row: RowData): void
+}>()
+
+function onRowClick(row: RowData): void {
+  emit('row-click', row)
+}
 
 const widths: Record<string, number> = {
   datetime: 110,

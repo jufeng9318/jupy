@@ -9,6 +9,8 @@
               <el-option v-for="item in strategyStore.runs" :key="item.run_id" :label="`${item.run_id} (${item.strategy_name})`" :value="item.run_id" />
             </el-select>
             <el-button size="small" :disabled="!runId" @click="onShowSource">查看源码</el-button>
+            <el-button size="small" :disabled="!runId" @click="onDownload('orders')">下载委托</el-button>
+            <el-button size="small" :disabled="!runId" @click="onDownload('trades')">下载成交</el-button>
             <el-button size="small" type="primary" :disabled="!runId" @click="onRerun">一键复跑</el-button>
           </div>
         </div>
@@ -41,6 +43,19 @@
         <el-table-column prop="key" label="指标" width="260" />
         <el-table-column prop="value" label="数值" />
       </el-table>
+    </el-card>
+
+    <el-card shadow="never" class="section">
+      <template #header>
+        <div class="card-header">
+          <span>逐日数据</span>
+          <el-button size="small" :disabled="!dailyRows.length" @click="onExportDaily">导出CSV</el-button>
+        </div>
+      </template>
+      <el-table v-if="dailyRows.length" :data="dailyRows" size="small" border stripe max-height="420">
+        <el-table-column v-for="column in dailyColumns" :key="column" :prop="column" :label="column" min-width="120" />
+      </el-table>
+      <el-empty v-else description="暂无逐日数据" />
     </el-card>
 
     <el-card shadow="never" class="section">
@@ -104,6 +119,7 @@ const sourceVisible = ref(false)
 const sourceCode = ref('')
 
 const statsRows = computed(() => Object.entries(stats.value).map(([key, value]) => ({ key, value })))
+const dailyColumns = computed(() => (dailyRows.value.length ? Object.keys(dailyRows.value[0]) : []))
 
 function format(value: any): string {
   const number: number = Number(value || 0)
@@ -162,6 +178,57 @@ async function loadDetail(): Promise<void> {
 async function onShowSource(): Promise<void> {
   sourceCode.value = await strategyStore.fetchRunSource(runId.value)
   sourceVisible.value = true
+}
+
+async function onDownload(kind: 'orders' | 'trades'): Promise<void> {
+  if (!runId.value) {
+    return
+  }
+
+  try {
+    const response = await client.get(`/backtests/runs/${runId.value}/${kind}`, { responseType: 'blob' })
+    saveBlob(response.data, `${runId.value}_${kind}.csv`)
+  } catch (error) {
+    // The error is already reported by the http interceptor
+  }
+}
+
+function onExportDaily(): void {
+  if (!runId.value || !dailyRows.value.length) {
+    return
+  }
+
+  const columns: string[] = dailyColumns.value
+  const lines: string[] = [columns.join(',')]
+
+  for (const row of dailyRows.value) {
+    lines.push(columns.map(column => escapeCell(row[column])).join(','))
+  }
+
+  saveBlob(new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' }), `${runId.value}_daily.csv`)
+}
+
+function escapeCell(value: any): string {
+  if (value === null || value === undefined) {
+    return ''
+  }
+
+  const text: string = typeof value === 'object' ? JSON.stringify(value) : String(value)
+  if (text.includes(',') || text.includes('"') || text.includes('\n')) {
+    return `"${text.replace(/"/g, '""')}"`
+  }
+
+  return text
+}
+
+function saveBlob(data: Blob | string, filename: string): void {
+  const blob: Blob = typeof data === 'string' ? new Blob([data], { type: 'text/csv;charset=utf-8' }) : data
+  const url: string = URL.createObjectURL(blob)
+  const link: HTMLAnchorElement = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.click()
+  URL.revokeObjectURL(url)
 }
 
 async function onRerun(): Promise<void> {

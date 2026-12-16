@@ -38,6 +38,24 @@ SETTING_GROUPS: dict[str, list[str]] = {
         "database.user",
         "database.password"
     ],
+    "wechat": [
+        "wechat.bot_id",
+        "wechat.token",
+        "wechat.base_url",
+        "wechat.user_id",
+        "wechat.send_interval"
+    ],
+}
+
+# The wechat push settings keep using the desktop setting file
+WECHAT_SETTING_FILENAME: str = "wechat_setting.json"
+WECHAT_SETTING_PREFIX: str = "wechat."
+WECHAT_SETTING_DEFAULTS: dict[str, Any] = {
+    "bot_id": "",
+    "token": "",
+    "base_url": "https://ilinkai.weixin.qq.com",
+    "user_id": "",
+    "send_interval": 60
 }
 
 
@@ -59,6 +77,9 @@ def group_name(field_name: str) -> str:
 
     if field_name.startswith("database."):
         return "database"
+
+    if field_name.startswith(WECHAT_SETTING_PREFIX):
+        return "wechat"
 
     return ""
 
@@ -83,6 +104,15 @@ def get_settings() -> dict[str, Any]:
             "type": type(field_value).__name__
         }
 
+    wechat_settings: dict = load_json(WECHAT_SETTING_FILENAME)
+    for key, default_value in WECHAT_SETTING_DEFAULTS.items():
+        wechat_field: str = f"{WECHAT_SETTING_PREFIX}{key}"
+        wechat_value: Any = wechat_settings.get(key, default_value)
+        groups["wechat"][wechat_field] = {
+            "value": wechat_value,
+            "type": type(wechat_value).__name__
+        }
+
     return groups
 
 
@@ -93,17 +123,23 @@ def save_settings(data: dict[str, Any]) -> None:
     settings: dict = copy(SETTINGS)
     settings.update(load_json(SETTING_FILENAME))
 
+    wechat_settings: dict = load_json(WECHAT_SETTING_FILENAME)
+
     for field_name, entry in data.items():
         if not isinstance(entry, dict):
-            settings[field_name] = entry
-            continue
+            value: Any = entry
+        else:
+            raw_value: Any = entry.get("value", "")
+            field_type: str = str(entry.get("type", type(raw_value).__name__))
+            value = convert_value(raw_value, field_type)
 
-        value: Any = entry.get("value", "")
-        field_type: str = str(entry.get("type", type(value).__name__))
-
-        settings[field_name] = convert_value(value, field_type)
+        if field_name.startswith(WECHAT_SETTING_PREFIX):
+            wechat_settings[field_name[len(WECHAT_SETTING_PREFIX):]] = value
+        else:
+            settings[field_name] = value
 
     save_json(SETTING_FILENAME, settings)
+    save_json(WECHAT_SETTING_FILENAME, wechat_settings)
 
 
 def convert_value(value: Any, field_type: str) -> Any:

@@ -119,3 +119,8 @@ def get_data_key(name: str) -> str:
     Return the primary key of a specific table.
     """
     return MONITOR_DATA_KEYS.get(name, "")
+
+
+# Active orders share the columns and primary key of the order table
+MONITOR_DATA_KEYS["active_order"] = MONITOR_DATA_KEYS["order"]
+MONITOR_COLUMNS["active_order"] = MONITOR_COLUMNS["order"]

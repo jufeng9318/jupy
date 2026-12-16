@@ -68,6 +68,19 @@ def connect(main_engine: MainEngine, gateway_name: str, setting: dict) -> None:
     main_engine.connect(setting, gateway_name)
 
 
+def disconnect(main_engine: MainEngine, gateway_name: str) -> None:
+    """
+    Disconnect from a gateway.
+    """
+    gateway = main_engine.gateways.get(gateway_name)
+
+    if gateway is None:
+        raise ValueError(f"找不到网关{gateway_name}")
+
+    main_engine.write_log(f"断开连接：{gateway_name}", gateway_name)
+    gateway.close()
+
+
 def get_contracts(main_engine: MainEngine, flt: str = "") -> list[dict[str, Any]]:
     """
     Return the contracts of the trading platform.
@@ -75,9 +88,22 @@ def get_contracts(main_engine: MainEngine, flt: str = "") -> list[dict[str, Any]
     contracts: list[ContractData] = main_engine.get_all_contracts()
 
     if flt:
-        contracts = [c for c in contracts if flt in c.vt_symbol]
+        keyword: str = flt.strip().lower()
+        contracts = [
+            c for c in contracts
+            if keyword in c.vt_symbol.lower()
+            or keyword in c.symbol.lower()
+            or keyword in c.name.lower()
+        ]
 
-    return [to_payload(contract) for contract in contracts]
+    payloads: list[dict[str, Any]] = []
+
+    for contract in contracts:
+        payload: dict[str, Any] = to_payload(contract)
+        payload["price_digits"] = get_digits(contract.pricetick)
+        payloads.append(payload)
+
+    return payloads
 
 
 def get_contract(main_engine: MainEngine, vt_symbol: str) -> dict[str, Any] | None:

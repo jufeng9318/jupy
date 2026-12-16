@@ -321,6 +321,111 @@ def test_monitor_columns(client: TestClient, headers: dict[str, str]) -> None:
     assert data["data_key"] == ""
     assert data["columns"][0]["display"] == "成交号"
 
+    response = client.get("/api/trading/columns/active_order", headers=headers)
+    assert response.status_code == 200
+
+    active: dict[str, Any] = response.json()
+    assert active["data_key"] == "vt_orderid"
+    assert [column["field"] for column in active["columns"]] == fields
+
+
+def test_trading_disconnect_and_contract_filter(
+    client: TestClient,
+    headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Disconnecting a missing gateway must fail cleanly, and contracts are filterable.
+    """
+    from vnpy.web.core.config import WebConfig
+    from vnpy.web.routers import trading_router
+
+    disabled: WebConfig = WebConfig(trading_enabled=False)
+    monkeypatch.setattr(trading_router, "get_config", lambda: disabled)
+    response = client.post("/api/trading/disconnect", json={
+        "gateway_name": "MissingGateway"
+    }, headers=headers)
+    assert response.status_code == 403
+
+    enabled: WebConfig = WebConfig(trading_enabled=True)
+    monkeypatch.setattr(trading_router, "get_config", lambda: enabled)
+    response = client.post("/api/trading/disconnect", json={
+        "gateway_name": "MissingGateway"
+    }, headers=headers)
+    assert response.status_code == 400
+    assert "找不到网关" in response.json()["detail"]
+
+    response = client.get("/api/trading/contracts?flt=no-such-symbol", headers=headers)
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+def test_contract_search_matches_fields_and_reports_digits() -> None:
+    """
+    Contract search matches vt_symbol, symbol and name, and reports price digits.
+    """
+    from vnpy.trader.constant import Exchange, Product
+    from vnpy.trader.object import ContractData
+
+    from vnpy.web.services import trading_service
+
+    class FakeMainEngine:
+        def get_all_contracts(self) -> list[ContractData]:
+            return [
+                ContractData(
+                    symbol="600000",
+                    exchange=Exchange.SSE,
+                    name="浦发银行",
+                    product=Product.EQUITY,
+                    pricetick=0.01,
+                    size=100,
+                    gateway_name="TEST"
+                ),
+                ContractData(
+                    symbol="IF2401",
+                    exchange=Exchange.CFFEX,
+                    name="沪深300期货",
+                    product=Product.FUTURES,
+                    pricetick=0.2,
+                    size=300,
+                    gateway_name="TEST"
+                )
+            ]
+
+    engine: Any = FakeMainEngine()
+
+    all_contracts: list[dict[str, Any]] = trading_service.get_contracts(engine)
+    assert len(all_contracts) == 2
+    assert all("price_digits" in item for item in all_contracts)
+
+    by_name: list[dict[str, Any]] = trading_service.get_contracts(engine, "浦发")
+    assert [item["vt_symbol"] for item in by_name] == ["600000.SSE"]
+    assert by_name[0]["price_digits"] == 2
+
+    by_symbol: list[dict[str, Any]] = trading_service.get_contracts(engine, "if2401")
+    assert [item["vt_symbol"] for item in by_symbol] == ["IF2401.CFFEX"]
+    assert by_symbol[0]["price_digits"] == 1
+
+
+def test_strategy_import(client: TestClient, headers: dict[str, str]) -> None:
+    """
+    Importing an existing strategy must pass the same AST safety checks.
+    """
+    response = client.post("/api/strategies/import", json={
+        "name": "imported_demo",
+        "source": STRATEGY_SOURCE
+    }, headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.json()["class_name"] == "DemoStrategy"
+
+    response = client.post("/api/strategies/import", json={
+        "name": "imported_unsafe",
+        "source": "import os\n" + STRATEGY_SOURCE
+    }, headers=headers)
+    assert response.status_code == 400
+
+    client.delete("/api/strategies/imported_demo", headers=headers)
+
 
 def test_backtest_run_endpoints(client: TestClient, headers: dict[str, str]) -> None:
     """
@@ -369,7 +474,9 @@ def test_settings_endpoints(client: TestClient, headers: dict[str, str]) -> None
     assert "email" in groups
     assert "datafeed" in groups
     assert "database" in groups
+    assert "wechat" in groups
 
+    assert groups["wechat"]["wechat.base_url"]["value"] == "https://ilinkai.weixin.qq.com"
     assert groups["database"]["database.name"]["type"] == "str"
     assert groups["log"]["log.active"]["type"] == "bool"
 

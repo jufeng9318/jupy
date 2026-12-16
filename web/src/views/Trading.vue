@@ -18,11 +18,63 @@
           <el-button type="primary" :loading="connecting" :disabled="!auth.tradingEnabled" @click="onConnect">
             连接
           </el-button>
+          <el-button
+            type="danger"
+            :loading="disconnecting"
+            :disabled="!auth.tradingEnabled || !connectGateway"
+            @click="onDisconnect"
+          >
+            断开
+          </el-button>
         </el-form-item>
+
+        <el-alert v-if="gatewayResult" :type="gatewayResult.type" :closable="false" :title="gatewayResult.message" class="gateway-result" />
 
         <el-alert v-if="!auth.tradingEnabled" type="warning" :closable="false" title="实盘交易未开启，无法连接交易接口" />
       </el-form>
     </el-card>
+
+    <el-card shadow="never" class="section">
+      <template #header>
+        <div class="card-header">
+          <span>合约查询</span>
+          <div class="card-tools">
+            <el-input
+              v-model="contractKeyword"
+              size="small"
+              placeholder="按代码/名称过滤，如 rb 或 600000"
+              style="width: 240px"
+              clearable
+              @keyup.enter="onSearchContracts"
+            />
+            <el-button size="small" type="primary" :loading="contractLoading" @click="onSearchContracts">查询</el-button>
+          </div>
+        </div>
+      </template>
+
+      <el-table :data="trading.contracts" size="small" border stripe max-height="260" empty-text="暂无合约">
+        <el-table-column prop="vt_symbol" label="合约代码" width="170" />
+        <el-table-column prop="name" label="名称" min-width="140" />
+        <el-table-column prop="exchange" label="交易所" width="100" />
+        <el-table-column prop="pricetick" label="最小变动价位" width="120" />
+        <el-table-column prop="size" label="合约乘数" width="100" />
+        <el-table-column prop="min_volume" label="最小下单量" width="110" />
+        <el-table-column label="操作" width="150">
+          <template #default="{ row }">
+            <el-button size="small" link type="primary" @click="onShowContract(row)">详情</el-button>
+            <el-button size="small" link type="primary" @click="onApplyContract(row)">填入下单</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-card>
+
+    <el-dialog v-model="contractVisible" title="合约详情" width="560px">
+      <el-descriptions v-if="currentContract" :column="2" border size="small">
+        <el-descriptions-item v-for="field in contractFields" :key="field.key" :label="field.label">
+          {{ currentContract[field.key] }}
+        </el-descriptions-item>
+      </el-descriptions>
+    </el-dialog>
 
     <el-row :gutter="16" class="section">
       <el-col :span="8">
@@ -120,7 +172,7 @@
       </el-col>
     </el-row>
 
-    <Monitor class="monitor-section" />
+    <Monitor class="monitor-section" @fill-close="onFillClose" />
   </div>
 </template>
 
@@ -130,6 +182,7 @@ import { ElMessage } from 'element-plus'
 import KlineChart from '@/components/KlineChart.vue'
 import Monitor from '@/views/Monitor.vue'
 import wsClient from '@/api/ws'
+import type { RowData } from '@/api/types'
 import { useAuthStore } from '@/stores/auth'
 import { useBarStore } from '@/stores/bar'
 import { useTradingStore } from '@/stores/trading'
@@ -141,6 +194,26 @@ const trading = useTradingStore()
 const connectGateway = ref('')
 const connectSetting = ref<Record<string, any>>({})
 const connecting = ref(false)
+const disconnecting = ref(false)
+const gatewayResult = ref<{ type: 'success' | 'warning' | 'error'; message: string } | null>(null)
+
+const contractKeyword = ref('')
+const contractLoading = ref(false)
+const contractVisible = ref(false)
+const currentContract = ref<RowData | null>(null)
+
+const contractFields: { key: string; label: string }[] = [
+  { key: 'vt_symbol', label: '合约代码' },
+  { key: 'symbol', label: '代码' },
+  { key: 'exchange', label: '交易所' },
+  { key: 'name', label: '名称' },
+  { key: 'product', label: '类型' },
+  { key: 'size', label: '合约乘数' },
+  { key: 'pricetick', label: '最小变动价位' },
+  { key: 'price_digits', label: '价格小数位' },
+  { key: 'min_volume', label: '最小下单量' },
+  { key: 'gateway_name', label: '接口' }
+]
 
 async function onGatewayChange(): Promise<void> {
   if (!connectGateway.value) {
@@ -161,12 +234,64 @@ async function onConnect(): Promise<void> {
 
   try {
     const message: string = await trading.connect(connectGateway.value, connectSetting.value)
+    gatewayResult.value = { type: 'success', message }
     ElMessage.success(message)
   } catch (error) {
-    // The error is already reported by the http interceptor
+    gatewayResult.value = { type: 'error', message: `连接${connectGateway.value}失败，请查看日志确认原因` }
   } finally {
     connecting.value = false
   }
+}
+
+async function onDisconnect(): Promise<void> {
+  if (!connectGateway.value) {
+    ElMessage.warning('请选择网关')
+    return
+  }
+
+  disconnecting.value = true
+
+  try {
+    const message: string = await trading.disconnect(connectGateway.value)
+    gatewayResult.value = { type: 'success', message }
+    ElMessage.success(message)
+  } catch (error) {
+    gatewayResult.value = { type: 'error', message: `断开${connectGateway.value}失败，请查看日志确认原因` }
+  } finally {
+    disconnecting.value = false
+  }
+}
+
+async function onSearchContracts(): Promise<void> {
+  contractLoading.value = true
+
+  try {
+    await trading.loadContracts(contractKeyword.value.trim())
+  } catch (error) {
+    // The error is already reported by the http interceptor
+  } finally {
+    contractLoading.value = false
+  }
+}
+
+function onShowContract(row: RowData): void {
+  currentContract.value = row
+  contractVisible.value = true
+}
+
+function onApplyContract(row: RowData): void {
+  trading.symbol = String(row.symbol || '')
+  trading.exchange = String(row.exchange || '')
+  ElMessage.success('已填入下单代码与交易所')
+}
+
+function onFillClose(payload: RowData): void {
+  trading.symbol = String(payload.symbol || '')
+  trading.exchange = String(payload.exchange || '')
+  trading.direction = String(payload.direction || '多')
+  trading.offset = String(payload.offset || '平')
+  trading.volume = String(payload.volume || '')
+  trading.gatewayName = String(payload.gateway_name || trading.gatewayName)
 }
 
 function currentVtSymbol(): string {
@@ -269,6 +394,10 @@ onBeforeUnmount(() => {
 
 .kline-box {
   height: 420px;
+}
+
+.gateway-result {
+  margin-bottom: 8px;
 }
 
 .monitor-section {

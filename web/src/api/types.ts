@@ -88,6 +88,8 @@ export interface ContractSetting {
   short_rate: number
   size: number
   pricetick: number
+  price_limit?: number | null
+  slippage?: number | null
 }
 
 export interface KlineBar {

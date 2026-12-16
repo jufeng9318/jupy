@@ -37,6 +37,12 @@ class BacktestingEngine:
         self.short_rates: dict[str, float] = {}
         self.sizes: dict[str, float] = {}
         self.priceticks: dict[str, float] = {}
+        self.price_limits: dict[str, float] = {}
+        self.slippages: dict[str, float] = {}
+
+        # Market rule defaults: A-share main board price limit and no slippage
+        self.price_limit: float = 0.10
+        self.slippage: float = 0.0
 
         self.capital: float = 0
         self.risk_free: float = 0
@@ -90,7 +96,9 @@ class BacktestingEngine:
         end: datetime,
         capital: int = 1_000_000,
         risk_free: float = 0,
-        annual_days: int = 240
+        annual_days: int = 240,
+        price_limit: float = 0.10,
+        slippage: float = 0.0
     ) -> None:
         """Set parameters"""
         self.vt_symbols = vt_symbols
@@ -101,6 +109,8 @@ class BacktestingEngine:
         self.capital = capital
         self.risk_free = risk_free
         self.annual_days = annual_days
+        self.price_limit = price_limit
+        self.slippage = slippage
 
         self.cash = capital
 
@@ -115,6 +125,16 @@ class BacktestingEngine:
             self.short_rates[vt_symbol] = setting["short_rate"]
             self.sizes[vt_symbol] = setting["size"]
             self.priceticks[vt_symbol] = setting["pricetick"]
+
+            limit_ratio: float | None = setting.get("price_limit")
+            self.price_limits[vt_symbol] = (
+                price_limit if limit_ratio is None else float(limit_ratio)
+            )
+
+            slippage_ratio: float | None = setting.get("slippage")
+            self.slippages[vt_symbol] = (
+                slippage if slippage_ratio is None else float(slippage_ratio)
+            )
 
     def add_strategy(self, strategy_class: type, setting: dict, signal_df: pl.DataFrame) -> None:
         """Add strategy"""
@@ -713,26 +733,35 @@ class BacktestingEngine:
                 order.status = Status.NOTTRADED
                 self.strategy.update_order(order)
 
-            # Calculate price limits
+            # Calculate price limits for the configured market rule.
+            # A ratio of 0 disables the limit, e.g. for futures or
+            # other instruments without a daily price limit.
             pricetick: float = self.priceticks[order.vt_symbol]
             pre_close: float = self.pre_closes.get(order.vt_symbol, 0)
+            limit_ratio: float = self.price_limits.get(
+                order.vt_symbol, self.price_limit
+            )
 
-            limit_up: float = round_to(pre_close * 1.1, pricetick)
-            limit_down: float = round_to(pre_close * 0.9, pricetick)
+            limit_up: float | None = None
+            limit_down: float | None = None
+
+            if pre_close > 0 and limit_ratio > 0:
+                limit_up = round_to(pre_close * (1 + limit_ratio), pricetick)
+                limit_down = round_to(pre_close * (1 - limit_ratio), pricetick)
 
             # Check limit orders that can be matched
             long_cross: bool = (
                 order.direction == Direction.LONG
                 and order.price >= long_cross_price
                 and long_cross_price > 0
-                and bar.low_price < limit_up        # Not a full-day limit-up market
+                and (limit_up is None or bar.low_price < limit_up)       # Not a full-day limit-up market
             )
 
             short_cross: bool = (
                 order.direction == Direction.SHORT
                 and order.price <= short_cross_price
                 and short_cross_price > 0
-                and bar.high_price > limit_down     # Not a full-day limit-down market
+                and (limit_down is None or bar.high_price > limit_down)   # Not a full-day limit-down market
             )
 
             if not long_cross and not short_cross:
@@ -749,10 +778,22 @@ class BacktestingEngine:
             # Generate trade information
             self.trade_count += 1
 
+            slippage_ratio: float = self.slippages.get(
+                order.vt_symbol, self.slippage
+            )
+
             if long_cross:
-                trade_price = min(order.price, long_best_price)
+                trade_price = min(order.price, long_best_price) * (1 + slippage_ratio)
             else:
-                trade_price = max(order.price, short_best_price)
+                trade_price = max(order.price, short_best_price) * (1 - slippage_ratio)
+
+            trade_price = round_to(trade_price, pricetick)
+
+            if limit_up is not None:
+                trade_price = min(trade_price, limit_up)
+
+            if limit_down is not None:
+                trade_price = max(trade_price, limit_down)
 
             trade: TradeData = TradeData(
                 symbol=order.symbol,

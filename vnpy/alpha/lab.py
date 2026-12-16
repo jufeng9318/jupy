@@ -352,7 +352,9 @@ class AlphaLab:
         long_rate: float,
         short_rate: float,
         size: float,
-        pricetick: float
+        pricetick: float,
+        price_limit: float | None = None,
+        slippage: float | None = None
     ) -> None:
         """Add contract information"""
         contracts: dict = {}
@@ -361,12 +363,20 @@ class AlphaLab:
             with open(self.contract_path, encoding="UTF-8") as f:
                 contracts = json.load(f)
 
-        contracts[vt_symbol] = {
+        setting: dict[str, float] = {
             "long_rate": long_rate,
             "short_rate": short_rate,
             "size": size,
             "pricetick": pricetick
         }
+
+        if price_limit is not None:
+            setting["price_limit"] = price_limit
+
+        if slippage is not None:
+            setting["slippage"] = slippage
+
+        contracts[vt_symbol] = setting
 
         with open(self.contract_path, mode="w+", encoding="UTF-8") as f:
             json.dump(

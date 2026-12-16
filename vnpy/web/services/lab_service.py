@@ -544,7 +544,9 @@ def set_contract(
     long_rate: float,
     short_rate: float,
     size: float,
-    pricetick: float
+    pricetick: float,
+    price_limit: float | None = None,
+    slippage: float | None = None
 ) -> None:
     """
     Save the contract settings of the lab.
@@ -556,6 +558,8 @@ def set_contract(
         long_rate=long_rate,
         short_rate=short_rate,
         size=size,
-        pricetick=pricetick
+        pricetick=pricetick,
+        price_limit=price_limit,
+        slippage=slippage
     )
 

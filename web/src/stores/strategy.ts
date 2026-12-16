@@ -64,6 +64,11 @@ export const useStrategyStore = defineStore('strategy', {
       await this.fetchStrategies()
     },
 
+    async importStrategy(name: string, source: string): Promise<void> {
+      await client.post('/strategies/import', { name, source })
+      await this.fetchStrategies()
+    },
+
     async remove(name: string): Promise<void> {
       await client.delete(`/strategies/${name}`)
       await this.fetchStrategies()
