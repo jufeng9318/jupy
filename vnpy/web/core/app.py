@@ -65,7 +65,6 @@ def create_app(config: WebConfig | None = None) -> FastAPI:
         version="1.0.0",
         lifespan=lifespan
     )
-
     app.state.config = config or get_config()
     app.state.runtime = None
 
@@ -86,6 +85,15 @@ def create_app(config: WebConfig | None = None) -> FastAPI:
     app.include_router(lab_router.router)
     app.include_router(settings_router.router)
     app.include_router(ws_router.router)
+
+    # The AI assistant is optional, so it is only mounted when its
+    # dependencies are installed
+    try:
+        from ..ai.routers import ai_router
+
+        app.include_router(ai_router.router)
+    except ImportError:
+        pass
 
     @app.get("/api/health")
     async def health() -> dict[str, Any]:

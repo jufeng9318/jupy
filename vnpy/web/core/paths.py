@@ -66,6 +66,15 @@ def get_user_strategy_manager_path(user_id: str) -> Path:
     return path
 
 
+def get_user_ai_path(user_id: str) -> Path:
+    """
+    Return the ai session directory of a specific user.
+    """
+    path: Path = get_user_root(user_id).joinpath("ai_sessions")
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def sanitize_lab_name(lab_name: str) -> str:
     """
     Validate a lab name used as a single directory name.

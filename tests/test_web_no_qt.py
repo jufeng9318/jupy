@@ -11,7 +11,14 @@ from pathlib import Path
 import pytest
 
 
-WEB_ROOT: Path = Path(__file__).parent.parent.joinpath("vnpy", "web")
+PACKAGE_ROOT: Path = Path(__file__).parent.parent.joinpath("vnpy")
+
+# Both the web service and the AI assistant have to run on a headless
+# server without PySide6
+ROOTS: tuple[Path, ...] = (
+    PACKAGE_ROOT.joinpath("web"),
+    PACKAGE_ROOT.joinpath("ai"),
+)
 
 FORBIDDEN_MODULES: tuple[str, ...] = (
     "vnpy.trader.ui",
@@ -22,9 +29,15 @@ FORBIDDEN_MODULES: tuple[str, ...] = (
 
 def iter_python_files() -> list[Path]:
     """
-    Return all the python files of the web module.
+    Return all the python files of the web and AI modules.
     """
-    return sorted(WEB_ROOT.rglob("*.py"))
+    files: list[Path] = []
+
+    for root in ROOTS:
+        if root.exists():
+            files.extend(root.rglob("*.py"))
+
+    return sorted(files)
 
 
 def test_web_module_has_files() -> None:

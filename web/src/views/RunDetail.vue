@@ -11,6 +11,7 @@
             <el-button size="small" :disabled="!runId" @click="onShowSource">查看源码</el-button>
             <el-button size="small" :disabled="!runId" @click="onDownload('orders')">下载委托</el-button>
             <el-button size="small" :disabled="!runId" @click="onDownload('trades')">下载成交</el-button>
+            <el-button size="small" :disabled="!runId" @click="onAskAi">AI 解读</el-button>
             <el-button size="small" type="primary" :disabled="!runId" @click="onRerun">一键复跑</el-button>
           </div>
         </div>
@@ -56,6 +57,17 @@
         <el-table-column v-for="column in dailyColumns" :key="column" :prop="column" :label="column" min-width="120" />
       </el-table>
       <el-empty v-else description="暂无逐日数据" />
+    </el-card>
+
+    <el-card shadow="never" class="section">
+      <template #header>
+        <div class="card-header">
+          <span>运行日志</span>
+          <el-button size="small" :disabled="!runId" @click="loadLogs">刷新日志</el-button>
+        </div>
+      </template>
+      <pre v-if="logLines.length" class="log-view">{{ logLines.join('\n') }}</pre>
+      <el-empty v-else :description="logExists ? '日志为空' : '暂无日志'" />
     </el-card>
 
     <el-card shadow="never" class="section">
@@ -117,6 +129,8 @@ const barSymbol = ref('')
 const optimizationRuns = ref<BacktestRun[]>([])
 const sourceVisible = ref(false)
 const sourceCode = ref('')
+const logLines = ref<string[]>([])
+const logExists = ref(false)
 
 const statsRows = computed(() => Object.entries(stats.value).map(([key, value]) => ({ key, value })))
 const dailyColumns = computed(() => (dailyRows.value.length ? Object.keys(dailyRows.value[0]) : []))
@@ -150,6 +164,31 @@ async function loadBars(): Promise<void> {
   }
 }
 
+async function loadLogs(): Promise<void> {
+  if (!runId.value) {
+    logLines.value = []
+    logExists.value = false
+    return
+  }
+
+  try {
+    const response = await client.get(`/backtests/runs/${runId.value}/logs`)
+    logExists.value = Boolean(response.data.exists)
+    logLines.value = response.data.lines || []
+  } catch (error) {
+    logExists.value = false
+    logLines.value = []
+  }
+}
+
+function onAskAi(): void {
+  if (!runId.value) {
+    return
+  }
+
+  router.push({ path: '/ai', query: { context: `回测记录 ${runId.value}` } })
+}
+
 async function loadDetail(): Promise<void> {
   if (!runId.value) {
     return
@@ -160,6 +199,7 @@ async function loadDetail(): Promise<void> {
 
   const daily: any[] = (await client.get(`/backtests/runs/${runId.value}/daily`)).data
   dailyRows.value = daily
+  await loadLogs()
 
   const vtSymbols: string[] = meta.value.vt_symbols || []
   barSymbol.value = vtSymbols.length ? vtSymbols[0] : ''
@@ -297,5 +337,15 @@ onMounted(async () => {
   margin: 0;
   font-size: 12px;
   line-height: 1.5;
+}
+
+.log-view {
+  max-height: 320px;
+  overflow: auto;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 </style>

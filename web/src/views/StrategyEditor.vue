@@ -6,6 +6,7 @@
           <div class="card-header">
             <span>源码编辑 - {{ strategyStore.current }}</span>
             <div>
+              <el-button size="small" @click="onAskAi">AI 助手</el-button>
               <el-button size="small" @click="onCheck">语法检查</el-button>
               <el-button size="small" @click="onSave">保存</el-button>
               <el-button size="small" type="primary" @click="onSaveAndReload">保存并重载</el-button>
@@ -41,11 +42,12 @@
 
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useStrategyStore } from '@/stores/strategy'
 
 const route = useRoute()
+const router = useRouter()
 const strategyStore = useStrategyStore()
 
 const source = ref('')
@@ -67,6 +69,15 @@ function syncParameters(): void {
     default: info.default,
     value: info.default
   }))
+}
+
+function onAskAi(): void {
+  const name: string = strategyStore.current || String(route.params.name || '')
+  if (!name) {
+    return
+  }
+
+  router.push({ path: '/ai', query: { context: `策略 ${name}` } })
 }
 
 async function onCheck(): Promise<void> {

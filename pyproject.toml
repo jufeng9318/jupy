@@ -61,6 +61,10 @@ web = [
     "PyJWT>=2.9.0",
     "python-multipart>=0.0.9",
 ]
+ai = [
+    "pydantic>=2.9.0",
+    "mcp>=1.0.0,<2.0.0",
+]
 desktop = [
     "PySide6==6.8.2.1",
     "pyqtgraph>=0.13.7",
@@ -137,6 +141,7 @@ module = [
     "fastapi.*",
     "jwt.*",
     "starlette.*",
-    "pydantic.*"
+    "pydantic.*",
+    "mcp.*"
 ]
 ignore_missing_imports = true

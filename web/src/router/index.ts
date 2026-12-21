@@ -58,6 +58,12 @@ const router = createRouter({
           meta: { title: '回测记录' }
         },
         {
+          path: 'ai',
+          name: 'ai',
+          component: () => import('@/views/AiAssistant.vue'),
+          meta: { title: 'AI 助手' }
+        },
+        {
           path: 'settings',
           name: 'settings',
           component: () => import('@/views/Settings.vue'),

@@ -112,3 +112,80 @@ export interface SettingEntry {
 }
 
 export type SettingGroups = Record<string, Record<string, SettingEntry>>
+
+export interface AiConfigView {
+  base_url: string
+  model: string
+  timeout: number
+  max_steps: number
+  temperature: number
+  token_budget: number
+  configured: boolean
+  api_key_set: boolean
+}
+
+export interface AiToolInfo {
+  name: string
+  description: string
+  parameters: Record<string, any>
+  access: string
+  danger: string
+  timeout: number
+}
+
+export interface AiSessionSummary {
+  session_id: string
+  title: string
+  user_id: string
+  client: string
+  model: string
+  status: string
+  allow_write?: boolean
+  created_at: number
+  last_message_at: number
+  steps: number
+}
+
+export interface AiMessage {
+  role: string
+  content?: string
+  reason?: string
+  tool_calls?: any[]
+  tool_call_id?: string
+  name?: string
+}
+
+export interface AiSessionDetail extends AiSessionSummary {
+  messages: AiMessage[]
+  tool_calls: any[]
+}
+
+export interface AiProposal {
+  proposal_id: string
+  kind: string
+  status: string
+  target_name: string
+  class_name?: string
+  summary?: string
+  diff?: string | { diff: string; added_lines: number; removed_lines: number }
+  violations?: any[]
+  source_hash?: string
+  created_at?: string
+  approved_at?: string
+  rejected_at?: string
+  reason?: string
+}
+
+export interface AiChatResult {
+  content: string
+  reason: string
+  steps: number
+  tool_calls: any[]
+  usage: Record<string, any>
+  error?: string | null
+}
+
+export interface AiEvent {
+  kind: string
+  payload: Record<string, any>
+}
