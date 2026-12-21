@@ -671,7 +671,12 @@ class StrategyManagerEngine(BaseEngine):
 
         from .recorder import run_with_recorder
 
-        return run_with_recorder(self.recorder, meta, task)
+        return run_with_recorder(
+            self.recorder,
+            meta,
+            task,
+            logs_provider=lambda: list(engine.logs)
+        )
 
     def run_optimization(
         self,

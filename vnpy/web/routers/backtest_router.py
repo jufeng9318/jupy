@@ -235,6 +235,42 @@ def get_chart(run_id: str, user_id: str = Depends(get_current_user)) -> dict[str
     }
 
 
+@router.get("/runs/{run_id}/logs")
+def get_logs(
+    run_id: str,
+    tail: int = 0,
+    user_id: str = Depends(get_current_user)
+) -> dict[str, Any]:
+    """
+    Return the strategy log archived with a backtest record.
+    """
+    recorder = get_recorder(user_id)
+
+    if recorder.load_run(run_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="找不到该回测记录"
+        )
+
+    path: Path = recorder.get_run_dir(run_id).joinpath("logs.txt")
+
+    if not path.exists():
+        return {"run_id": run_id, "exists": False, "lines": [], "content": ""}
+
+    with open(path, encoding="UTF-8") as f:
+        lines: list[str] = [line.rstrip("\n") for line in f]
+
+    if tail > 0:
+        lines = lines[-tail:]
+
+    return {
+        "run_id": run_id,
+        "exists": True,
+        "lines": lines,
+        "content": "\n".join(lines),
+    }
+
+
 @router.delete("/runs/{run_id}")
 def delete_run(run_id: str, user_id: str = Depends(get_current_user)) -> dict[str, bool]:
     """

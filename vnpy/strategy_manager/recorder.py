@@ -346,6 +346,7 @@ class BacktestRecorder:
         daily_df: pl.DataFrame | None = None,
         orders: list[OrderData] | None = None,
         trades: list[TradeData] | None = None,
+        logs: list[str] | None = None,
         error: str | None = None,
         status: str | None = None
     ) -> dict:
@@ -377,12 +378,20 @@ class BacktestRecorder:
         if trades is not None:
             self._write_trades(run_dir.joinpath("trades.csv"), trades)
 
+        # Write the log of the strategy, so that a broken strategy can be
+        # diagnosed from the record instead of only from the error message
+        log_count: int = 0
+
+        if logs is not None:
+            log_count = self._write_logs(run_dir.joinpath("logs.txt"), logs)
+
         # Update meta
         meta["end_time"] = datetime.now().isoformat()
         meta["status"] = status or (
             RUN_STATUS_FAILED if error else RUN_STATUS_SUCCESS
         )
         meta["error"] = error
+        meta["log_count"] = log_count
 
         for key, value in stats.items():
             meta[key] = to_jsonable(value)
@@ -445,6 +454,16 @@ class BacktestRecorder:
                     "datetime": trade.datetime.isoformat() if trade.datetime else "",
                 })
 
+    def _write_logs(self, path: Path, logs: list[str]) -> int:
+        """
+        Write the log of the strategy into a text file.
+        """
+        with open(path, mode="w+", encoding="UTF-8") as f:
+            for line in logs:
+                f.write(f"{line}\n")
+
+        return len(logs)
+
     def delete_run(self, run_id: str) -> bool:
         """
         Delete a run and its index entry.
@@ -495,25 +514,51 @@ def mark_stale_runs(base_path: str | Path, error: str) -> int:
 def run_with_recorder(
     recorder: BacktestRecorder,
     meta: dict,
-    task: Callable[[], tuple[dict, pl.DataFrame | None, list, list]]
+    task: Callable[[], tuple[dict, pl.DataFrame | None, list, list]],
+    logs_provider: Callable[[], list[str]] | None = None
 ) -> dict:
     """
     Execute a backtest task and persist the outcome.
 
     Any exception raised by the task is captured into the run meta instead
     of being propagated, so that a failed backtest still leaves a record.
+
+    The log provider is used to archive the log of the strategy, also
+    when the task fails, so that a broken strategy can be diagnosed from
+    the record itself.
     """
     run_id: str = recorder.generate_run_id()
     recorder.start_run(run_id, meta)
 
+    def collect_logs() -> list[str]:
+        """
+        Read the log of the strategy without failing the run.
+        """
+        if logs_provider is None:
+            return []
+
+        try:
+            return list(logs_provider())
+        except Exception:
+            return []
+
     try:
         stats, daily_df, orders, trades = task()
     except BacktestCancelled as exc:
-        recorder.finish_run(run_id, status=RUN_STATUS_CANCELLED)
+        recorder.finish_run(
+            run_id,
+            status=RUN_STATUS_CANCELLED,
+            logs=collect_logs(),
+            error=str(exc)
+        )
         exc.run_id = run_id  # type: ignore[attr-defined]
         raise
     except Exception:
-        recorder.finish_run(run_id, error=traceback.format_exc())
+        recorder.finish_run(
+            run_id,
+            error=traceback.format_exc(),
+            logs=collect_logs()
+        )
         raise
 
     return recorder.finish_run(
@@ -521,5 +566,6 @@ def run_with_recorder(
         stats=stats,
         daily_df=daily_df,
         orders=orders,
-        trades=trades
+        trades=trades,
+        logs=collect_logs()
     )
