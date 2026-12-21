@@ -3,11 +3,11 @@ name = "vnpy"
 dynamic = ["version"]
 description = "A framework for developing quant trading systems."
 readme = "README.md"
-license = {text = "MIT"}
+license = {text = "MIT-NC"}
 authors = [{name = "Xiaoyou Chen", email = "xiaoyou.chen@mail.vnpy.com"}]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
-    "License :: OSI Approved :: MIT License",
+    "License :: Other/Proprietary License",
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
     "Operating System :: MacOS",

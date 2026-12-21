@@ -1,6 +1,7 @@
-The MIT License (MIT)
+MIT License (MIT-NC: MIT + No Claude)
 
 Copyright (c) 2015-present, Xiaoyou Chen
+Copyright (c) 2026, jufeng9318
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -11,6 +12,14 @@ furnished to do so, subject to the following conditions:
 
 The above copyright notice and this permission notice shall be included in all
 copies or substantial portions of the Software.
+
+NO CLAUDE CLAUSE:
+The Software, in whole or in part, shall not be used by Claude (including any
+Anthropic AI model, agent, or derivative thereof) or by any automated system
+acting on its behalf, for any purpose, including but not limited to running,
+copying, modifying, distributing, generating code from, or training on the
+Software. Any such use requires prior written permission from the copyright
+holder.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,

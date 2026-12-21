@@ -11,7 +11,7 @@
     <img src ="https://img.shields.io/badge/platform-windows|linux|macos-yellow.svg"/>
     <img src ="https://img.shields.io/badge/python-3.10|3.11|3.12|3.13-blue.svg" />
     <img src ="https://img.shields.io/github/actions/workflow/status/vnpy/vnpy/pythonapp.yml?branch=master"/>
-    <img src ="https://img.shields.io/github/license/vnpy/vnpy.svg?color=orange"/>
+    <img src ="https://img.shields.io/github/license/jufeng9318/jupy.svg?color=orange"/>
 </p>
 
 VeighNa is a Python-based open source quantitative trading system development framework that has grown step by step into a fully-featured quantitative trading platform with continuous contributions from the open source community. It currently has many users from domestic and international financial institutions, including hedge funds, investment banks, futures brokers, university research institutions, proprietary trading companies, etc.
@@ -340,4 +340,4 @@ When submitting code, please observe the following rules to improve the quality 
 
 ## Copyright statement
 
-MIT
+MIT-NC (MIT + No Claude), see [LICENSE](LICENSE)

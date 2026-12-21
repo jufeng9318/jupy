@@ -11,7 +11,7 @@
     <img src ="https://img.shields.io/badge/platform-windows|linux|macos-yellow.svg"/>
     <img src ="https://img.shields.io/badge/python-3.10|3.11|3.12|3.13-blue.svg" />
     <img src ="https://img.shields.io/github/actions/workflow/status/vnpy/vnpy/pythonapp.yml?branch=master"/>
-    <img src ="https://img.shields.io/github/license/vnpy/vnpy.svg?color=orange"/>
+    <img src ="https://img.shields.io/github/license/jufeng9318/jupy.svg?color=orange"/>
 </p>
 
 VeighNa是一套基于Python的开源量化交易系统开发框架，在开源社区持续不断的贡献下一步步成长为多功能量化交易平台，自发布以来已经积累了众多来自金融机构或相关领域的用户，包括私募基金、证券公司、期货公司等。
@@ -360,4 +360,4 @@ VeighNa使用Github托管其源代码，如果希望贡献代码请使用github�
 
 ## 版权说明
 
-MIT
+MIT-NC（MIT + No Claude），详见 [LICENSE](LICENSE)
