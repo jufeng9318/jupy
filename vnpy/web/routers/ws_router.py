@@ -32,6 +32,7 @@ VALID_CHANNELS: set[str] = {
     "quote",
     "contract",
     "bar",
+    "ai",
 }
 
 
@@ -67,7 +68,10 @@ async def websocket_endpoint(websocket: WebSocket, token: str = "") -> None:
     runtime = get_runtime()
     config = get_config()
 
-    subscriber: Subscriber = Subscriber(queue_maxsize=config.queue_maxsize)
+    subscriber: Subscriber = Subscriber(
+        queue_maxsize=config.queue_maxsize,
+        user_id=user_id
+    )
     subscriber_id: int = runtime.hub.subscribe(subscriber)
 
     async def send_loop() -> None:

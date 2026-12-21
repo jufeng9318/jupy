@@ -19,7 +19,11 @@ class Subscriber:
     A single websocket subscriber.
     """
 
-    def __init__(self, queue_maxsize: int = QUEUE_MAXSIZE) -> None:
+    def __init__(
+        self,
+        queue_maxsize: int = QUEUE_MAXSIZE,
+        user_id: str = ""
+    ) -> None:
         """
         Constructor.
         """
@@ -27,6 +31,9 @@ class Subscriber:
         self.symbols: set[str] = set()
         self.queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=queue_maxsize)
         self.dropped: int = 0
+        # The owner of the subscriber, used to deliver the messages that
+        # only one user may receive
+        self.user_id: str = user_id
 
     def matches(self, channel: str, vt_symbol: str) -> bool:
         """
@@ -136,6 +143,20 @@ class EventHub:
         """
         for subscriber in list(self.subscribers.values()):
             subscriber.put(message)
+
+    def broadcast_to_user(self, user_id: str, message: dict[str, Any]) -> None:
+        """
+        Deliver a message to the subscribers of a single user.
+
+        The messages of the AI assistant carry the content of a
+        conversation, so they must never reach another user.
+        """
+        if not self.subscribers or not user_id:
+            return
+
+        for subscriber in list(self.subscribers.values()):
+            if subscriber.user_id == user_id:
+                subscriber.put(message)
 
     def channel_counts(self) -> dict[str, int]:
         """
