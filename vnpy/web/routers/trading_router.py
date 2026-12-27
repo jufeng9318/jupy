@@ -39,9 +39,17 @@ def check_trading_enabled() -> None:
 @router.get("/gateways")
 def get_gateways(user_id: str = Depends(get_current_user)) -> list[str]:
     """
-    Return the names of the connected gateways.
+    Return the names of the registered gateways.
     """
     return trading_service.get_gateways(get_runtime().main_engine)
+
+
+@router.get("/gateway-catalog")
+def get_gateway_catalog(user_id: str = Depends(get_current_user)) -> list[dict[str, Any]]:
+    """
+    Return the catalog of supported gateways and how to connect them.
+    """
+    return trading_service.get_gateway_catalog(get_runtime().main_engine)
 
 
 @router.get("/exchanges")
@@ -60,7 +68,52 @@ def get_default_setting(
     """
     Return the default connection setting of a gateway.
     """
-    return trading_service.get_default_setting(get_runtime().main_engine, gateway_name)
+    try:
+        return trading_service.get_default_setting(get_runtime().main_engine, gateway_name)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(e)
+        ) from e
+
+
+@router.get("/gateways/{gateway_name}/form")
+def get_gateway_form(
+    gateway_name: str,
+    user_id: str = Depends(get_current_user)
+) -> dict[str, Any]:
+    """
+    Return the connection form and guide of a gateway.
+    """
+    try:
+        return trading_service.get_gateway_form(get_runtime().main_engine, gateway_name)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(e)
+        ) from e
+
+
+@router.post("/gateways/{gateway_name}/add")
+def add_gateway(
+    gateway_name: str,
+    user_id: str = Depends(get_current_user)
+) -> dict[str, Any]:
+    """
+    Install and register a gateway selected from the catalog.
+    """
+    try:
+        message: str = trading_service.add_gateway(gateway_name)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e)
+        ) from e
+
+    return {
+        "ok": True,
+        "message": message
+    }
 
 
 @router.post("/connect")

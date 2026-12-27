@@ -7,21 +7,34 @@ jupy 版本号自行维护，与 vnpy 上游版本解耦；`jupy-base-4.4.0` 是
 ## [Unreleased]
 
 ### 新增
-- 
+- Web 交易页新增交易接口目录，列出 CTP、CTP Mini、顶点 HTS、中泰 XTP、华鑫奇点、盈透证券等 25 个官方接口的交易品种、支持系统、安装命令与连接说明
+- 支持按需「添加」接口：`POST /api/trading/gateways/{name}/add` 在接口包未安装时自动执行 `pip install` 并立即注册，无需重启；平台不支持时返回 400
+- 新增 `GET /api/trading/gateway-catalog` 与 `GET /api/trading/gateways/{name}/form` 接口，返回目录状态、连接字段与账号说明
+- Web 服务启动时按接口目录自动注册全部本机已安装的官方接口包（此前仅尝试注册 CTP）
+- 新增 AI 智能客服：任意页面右下角悬浮入口，内置平台 FAQ（未配置模型时也可回答常见问题）、回答附带页面跳转建议、共享 AI 助手的模型配置，模型异常时自动回退 FAQ
+- 客服新增只读平台工具 `get_platform_overview`、`list_gateway_status`，与 AI 助手共用工具层且仅暴露只读工具
+- 新增客服接口 `GET /api/ai/support/status` 与 `POST /api/ai/support/chat`，客服会话归档在用户目录 `ai_support/<session_id>/`
+- Web 全局配置页新增「模型配置」标签页，与 AI 助手共用 `/api/ai/settings`，保存后立即生效
 
 ### 调整
-- 
+- `GET /api/trading/gateways` 返回已注册（已添加）的接口名，Web 总览与交易页据此展示接口目录与状态
+- `POST /api/trading/connect` 要求接口已添加，按接口默认字段类型转换参数，并将连接配置保存到 `connect_<接口名小写>.json`，与桌面 `ConnectDialog` 共用并回填表单
+- `GET /api/trading/gateways/{name}/default-setting` 返回合并已保存连接配置的默认值，未知接口返回 404
+- `MainLayout.vue` 全局挂载智能客服抽屉组件 `SupportAssistant.vue`；文档菜单顺序补充 AI 助手
 
 ### 修复
-- 
+- 无
 
 ### 破坏性变更
 - 无
 
 ### 设计决策
-- 决策：
-- 原因：
-- 影响文件：
+- 决策：接口包安装限定在 `gateway_catalog.GATEWAY_SPECS` 白名单内，在运行时互斥锁下执行；添加接口不要求开启 `VNPY_WEB_TRADING_ENABLED`。
+- 原因：只需安装实际使用的接口包，同时避免任意包安装带来的风险；关闭实盘交易时也可先查看连接方式并做好接口准备。
+- 影响文件：`vnpy/web/services/gateway_catalog.py`、`vnpy/web/core/runtime.py`、`vnpy/web/services/trading_service.py`、`vnpy/web/routers/trading_router.py`、`web/src/views/Trading.vue`、`web/src/views/Dashboard.vue`
+- 决策：智能客服复用 AI 工具层但强制只读（`allow_write=False`），无模型时走内置 FAQ 兜底，会话独立归档在 `ai_support/`。
+- 原因：让用户在未配置模型时也能获得帮助；客服面向全站使用咨询，不应修改数据或参与交易，也避免与 AI 助手的策略会话混淆。
+- 影响文件：`vnpy/ai/support.py`、`vnpy/ai/tools/support_tools.py`、`vnpy/ai/tools/registry.py`、`vnpy/web/ai/services/support_service.py`、`vnpy/web/ai/routers/support_router.py`、`vnpy/web/core/paths.py`、`vnpy/web/schemas/ai.py`、`vnpy/web/core/app.py`、`web/src/components/SupportAssistant.vue`、`web/src/layouts/MainLayout.vue`、`web/src/api/types.ts`
 
 ### 依赖与兼容
 - 生态包基线：vnpy_ctastrategy 1.4.1、vnpy_ctabacktester 1.3.0、vnpy_datamanager 1.2.0、vnpy_sqlite 1.1.3

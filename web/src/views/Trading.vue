@@ -1,37 +1,135 @@
 <template>
   <div>
     <el-card shadow="never" class="section">
-      <template #header>交易接口</template>
+      <template #header>
+        <div class="card-header">
+          <span>交易接口</span>
+          <span class="header-hint">已添加 {{ trading.gateways.length }} / {{ trading.catalog.length }} 个接口</span>
+        </div>
+      </template>
 
-      <el-form label-width="90px" size="small" class="gateway-form">
-        <el-form-item label="接口">
-          <el-select v-model="connectGateway" placeholder="请选择网关" @change="onGatewayChange">
-            <el-option v-for="item in trading.gateways" :key="item" :label="item" :value="item" />
-          </el-select>
-        </el-form-item>
+      <el-alert
+        type="info"
+        :closable="false"
+        class="gateway-result"
+        title="只需添加要用的接口，不必安装全部。选中 CTP、HTS 等接口后点击“添加”，系统会自动安装并加载，无需重启。"
+      />
 
-        <el-form-item v-for="key in Object.keys(connectSetting)" :key="key" :label="key">
-          <el-input v-model="connectSetting[key]" />
-        </el-form-item>
+      <el-table
+        :data="trading.catalog"
+        size="small"
+        border
+        stripe
+        max-height="280"
+        highlight-current-row
+        empty-text="暂无接口目录"
+        @current-change="onSelectCatalog"
+      >
+        <el-table-column prop="name" label="接口" width="120" />
+        <el-table-column prop="display_name" label="名称" width="150" />
+        <el-table-column label="交易品种" min-width="160">
+          <template #default="{ row }">{{ (row.products || []).join('、') || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="支持系统" width="160">
+          <template #default="{ row }">{{ (row.platforms || []).join(' / ') || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="状态" width="120">
+          <template #default="{ row }">
+            <el-tag v-if="row.ready" type="success" size="small">已就绪</el-tag>
+            <el-tag v-else-if="row.registered" type="warning" size="small">已添加</el-tag>
+            <el-tag v-else-if="row.installed" type="info" size="small">已安装未添加</el-tag>
+            <el-tag v-else size="small">未添加</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="100">
+          <template #default="{ row }">
+            <el-button
+              size="small"
+              type="primary"
+              link
+              :disabled="row.registered || adding"
+              @click.stop="onAddGateway(row)"
+            >
+              {{ row.registered ? '已添加' : '添加' }}
+            </el-button>
+          </template>
+        </el-table-column>
+      </el-table>
 
-        <el-form-item>
-          <el-button type="primary" :loading="connecting" :disabled="!auth.tradingEnabled" @click="onConnect">
-            连接
-          </el-button>
-          <el-button
-            type="danger"
-            :loading="disconnecting"
-            :disabled="!auth.tradingEnabled || !connectGateway"
-            @click="onDisconnect"
-          >
-            断开
-          </el-button>
-        </el-form-item>
+      <div v-if="selectedGateway" class="gateway-detail">
+        <el-descriptions :column="2" border size="small" class="gateway-guide">
+          <el-descriptions-item label="接口">{{ selectedGateway.display_name }}（{{ selectedGateway.name }}）</el-descriptions-item>
+          <el-descriptions-item label="安装包">{{ selectedGateway.package || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="安装命令">
+            <code v-if="selectedGateway.install_command">{{ selectedGateway.install_command }}</code>
+            <span v-else>-</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="配置文件">{{ selectedGateway.connect_file || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="账号说明" :span="2">{{ selectedGateway.account_hint || '-' }}</el-descriptions-item>
+          <el-descriptions-item v-if="selectedGateway.notes" label="注意事项" :span="2">{{ selectedGateway.notes }}</el-descriptions-item>
+        </el-descriptions>
+
+        <el-alert
+          v-if="!selectedGateway.platform_supported"
+          type="warning"
+          :closable="false"
+          class="gateway-result"
+          :title="`${selectedGateway.display_name} 不支持当前操作系统，请在 ${(selectedGateway.platforms || []).join(' / ')} 上连接`"
+        />
+
+        <el-alert
+          v-else-if="!selectedGateway.registered"
+          type="info"
+          :closable="false"
+          class="gateway-result"
+          :title="`点击下方“添加”即可启用 ${selectedGateway.display_name}。若尚未安装，服务器会自动安装 ${selectedGateway.package}。`"
+        />
+
+        <el-form label-width="120px" size="small" class="gateway-form">
+          <el-form-item v-for="field in connectFields" :key="field.name" :label="field.name">
+            <el-select v-if="field.type === 'list'" v-model="connectSetting[field.name]" :disabled="!selectedGateway.registered">
+              <el-option v-for="option in field.options" :key="option" :label="option" :value="option" />
+            </el-select>
+            <el-input
+              v-else
+              v-model="connectSetting[field.name]"
+              :type="field.secret ? 'password' : 'text'"
+              :show-password="field.secret"
+              :disabled="!selectedGateway.registered"
+            />
+          </el-form-item>
+
+          <el-form-item>
+            <el-button
+              type="success"
+              :loading="adding"
+              :disabled="selectedGateway.registered || !selectedGateway.platform_supported"
+              @click="onAddGateway(selectedGateway)"
+            >
+              添加
+            </el-button>
+            <el-button
+              type="primary"
+              :loading="connecting"
+              :disabled="!auth.tradingEnabled || !selectedGateway.registered"
+              @click="onConnect"
+            >
+              连接
+            </el-button>
+            <el-button
+              type="danger"
+              :loading="disconnecting"
+              :disabled="!auth.tradingEnabled || !selectedGateway.registered"
+              @click="onDisconnect"
+            >
+              断开
+            </el-button>
+          </el-form-item>
+        </el-form>
 
         <el-alert v-if="gatewayResult" :type="gatewayResult.type" :closable="false" :title="gatewayResult.message" class="gateway-result" />
-
-        <el-alert v-if="!auth.tradingEnabled" type="warning" :closable="false" title="实盘交易未开启，无法连接交易接口" />
-      </el-form>
+        <el-alert v-if="!auth.tradingEnabled" type="warning" :closable="false" title="实盘交易未开启，可查看连接方式，但无法真正连接交易接口" />
+      </div>
     </el-card>
 
     <el-card shadow="never" class="section">
@@ -178,11 +276,11 @@
 
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import KlineChart from '@/components/KlineChart.vue'
 import Monitor from '@/views/Monitor.vue'
 import wsClient from '@/api/ws'
-import type { RowData } from '@/api/types'
+import type { GatewayCatalogItem, GatewayField, RowData } from '@/api/types'
 import { useAuthStore } from '@/stores/auth'
 import { useBarStore } from '@/stores/bar'
 import { useTradingStore } from '@/stores/trading'
@@ -193,8 +291,11 @@ const trading = useTradingStore()
 
 const connectGateway = ref('')
 const connectSetting = ref<Record<string, any>>({})
+const connectFields = ref<GatewayField[]>([])
+const selectedGateway = ref<GatewayCatalogItem | null>(null)
 const connecting = ref(false)
 const disconnecting = ref(false)
+const adding = ref(false)
 const gatewayResult = ref<{ type: 'success' | 'warning' | 'error'; message: string } | null>(null)
 
 const contractKeyword = ref('')
@@ -215,13 +316,65 @@ const contractFields: { key: string; label: string }[] = [
   { key: 'gateway_name', label: '接口' }
 ]
 
-async function onGatewayChange(): Promise<void> {
-  if (!connectGateway.value) {
-    connectSetting.value = {}
+async function onSelectCatalog(row: GatewayCatalogItem | null): Promise<void> {
+  if (!row) {
     return
   }
 
-  connectSetting.value = await trading.defaultSetting(connectGateway.value)
+  connectGateway.value = row.name
+  gatewayResult.value = null
+
+  const form: GatewayCatalogItem = await trading.loadGatewayForm(row.name)
+  selectedGateway.value = form
+  connectFields.value = form.fields || []
+  connectSetting.value = { ...(form.setting || {}) }
+}
+
+async function refreshGatewayView(gatewayName: string): Promise<void> {
+  await trading.loadGateways()
+  await trading.loadCatalog()
+  await trading.loadExchanges()
+
+  const current: GatewayCatalogItem | undefined = trading.catalog.find(item => item.name === gatewayName)
+  if (current) {
+    await onSelectCatalog(current)
+  }
+}
+
+async function onAddGateway(row: GatewayCatalogItem): Promise<void> {
+  if (row.registered) {
+    ElMessage.info(`${row.display_name}已经添加`)
+    return
+  }
+
+  if (!row.platform_supported) {
+    ElMessage.warning(`${row.display_name}不支持当前操作系统`)
+    return
+  }
+
+  try {
+    await ElMessageBox.confirm(
+      `将添加${row.display_name}。若尚未安装，服务器会自动安装 ${row.package}。只需添加要用的接口，不必安装全部。`,
+      '添加交易接口',
+      { type: 'info', confirmButtonText: '添加', cancelButtonText: '取消' }
+    )
+  } catch (error) {
+    return
+  }
+
+  adding.value = true
+  gatewayResult.value = { type: 'warning', message: `正在添加${row.display_name}，安装接口包可能需要几分钟` }
+
+  try {
+    const message: string = await trading.addGateway(row.name)
+    await refreshGatewayView(row.name)
+    gatewayResult.value = { type: 'success', message }
+    ElMessage.success(message)
+  } catch (error) {
+    gatewayResult.value = { type: 'error', message: `添加${row.display_name}失败，请查看提示信息` }
+  } finally {
+    adding.value = false
+  }
 }
 
 async function onConnect(): Promise<void> {
@@ -347,8 +500,16 @@ async function onCancelAll(): Promise<void> {
 
 onMounted(async () => {
   await trading.loadGateways()
+  await trading.loadCatalog()
   await trading.loadExchanges()
   await trading.loadContracts()
+
+  const preferred: GatewayCatalogItem | undefined =
+    trading.catalog.find(item => item.registered) || trading.catalog.find(item => item.name === 'CTP') || trading.catalog[0]
+
+  if (preferred) {
+    await onSelectCatalog(preferred)
+  }
 
   wsClient.on('bar', (message: any) => {
     if (message.data.interval !== barStore.interval) {
@@ -374,7 +535,21 @@ onBeforeUnmount(() => {
 }
 
 .gateway-form {
-  max-width: 560px;
+  max-width: 640px;
+  margin-top: 16px;
+}
+
+.gateway-detail {
+  margin-top: 16px;
+}
+
+.gateway-guide {
+  margin-bottom: 12px;
+}
+
+.header-hint {
+  color: #909399;
+  font-size: 13px;
 }
 
 .order-card {

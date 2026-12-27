@@ -89,9 +89,10 @@ def create_app(config: WebConfig | None = None) -> FastAPI:
     # The AI assistant is optional, so it is only mounted when its
     # dependencies are installed
     try:
-        from ..ai.routers import ai_router
+        from ..ai.routers import ai_router, support_router
 
         app.include_router(ai_router.router)
+        app.include_router(support_router.router)
     except ImportError:
         pass
 

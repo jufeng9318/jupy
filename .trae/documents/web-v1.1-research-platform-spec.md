@@ -131,7 +131,7 @@
 
 | Qt 能力 | Web 对应 | 状态 | V1.1 要求 |
 | --- | --- | --- | --- |
-| 连接网关 `ConnectDialog` | 交易/设置页连接表单 + 状态 | 已完成 | 列出已注册网关、填默认配置、连接/断开、显示就绪或失败原因 |
+| 连接网关 `ConnectDialog` | 交易接口目录 + 连接表单 + 状态 | 已完成 | 列出接口目录与状态，按需安装并添加官方接口包，填默认/上次保存配置、连接/断开、显示就绪或失败原因 |
 | 交易下单 `TradingWidget` | `Trading.vue` | 已完成 | 方向/开平/价格/数量/类型；订阅；下单；全撤；单笔撤单；持仓回填平仓 |
 | 行情/委托/活动委托/成交/持仓/资金/日志 Monitor | `Monitor.vue` + WS | 已完成 | 列与主键对齐桌面；活动委托可区分；刷新与重连后一致 |
 | 合约查询 `ContractManager` | 合约 API + 页面检索 | 已完成 | 按代码过滤、查看合约细节与最小变动价位 |
@@ -180,7 +180,7 @@
 
 #### 3.4.6 A0.9 对照验收勾选（Must）
 
-- [x] 交易壳：网关连接与断开、下单/撤单/全撤/订阅、持仓回填平仓
+- [x] 交易壳：交易接口目录与按需添加、网关连接与断开、下单/撤单/全撤/订阅、持仓回填平仓
 - [x] Monitor：行情/活动委托/委托/成交/持仓/资金/日志，活动委托可区分
 - [x] 合约查询：按代码/名称过滤，查看合约细节与最小变动价位，可填入下单
 - [x] 全局配置：分组读写与邮件/数据服务/数据库测试连接
@@ -401,12 +401,14 @@
 | Web 回测子进程 | `vnpy/web/workers/backtest_worker.py` |
 | 事件桥 / 监控 | `vnpy/web/bridge/` |
 | K 线服务 | `vnpy/web/services/bar_service.py`、`lab_service.py` |
+| 交易接口目录 | `vnpy/web/services/gateway_catalog.py` |
 | 前端回测/复盘 | `web/src/views/Backtest.vue`、`RunDetail.vue` |
 | 前端交易/监控 | `web/src/views/Trading.vue`、`Monitor.vue`、`stores/monitor.ts` |
 | Qt 主窗口（待替代） | `vnpy/trader/ui/mainwindow.py`、`widget.py` |
 | Qt 策略管理（待替代） | `vnpy/strategy_manager/ui/widget.py` |
 | 无 Qt 守卫 | `tests/test_web_no_qt.py` |
 | 可靠性测试 | `tests/test_backtest_reliability.py`、`tests/test_web_backtest_service.py` |
+| 交易接口目录测试 | `tests/test_web_gateway_catalog.py` |
 
 ---
 
@@ -417,3 +419,4 @@
 | 2026-12-14 | 初版：基于代码审查、合成行情实测与全量 pytest；纳入本轮已修复的 B1–B6/B14 |
 | 2026-12-15 | 增加「替换桌面 Qt 功能 / 无 Qt 可运行」为 V1.1 硬性需求：§3.4 对照表、A0 工作项、依赖可选化与 Qt 退役策略；交易壳 Must 上收至 V1.1 |
 | 2026-12-16 | 补齐 V1.1 Must 缺口：A0.2 网关断开、A0.6 合约查询、单笔撤单/平仓回填、活动委托、微信推送配置、策略导入、回测产物下载与逐日表、合约参数校验；A1.4 撮合规则可配置化并记录市场假设；§3.4 全部勾选 |
+| 2026-12-27 | 新增交易接口目录：25 个官方接口的品种、平台、安装包与连接说明，交易页按需「添加」并自动安装、立即注册；启动时自动注册全部已安装接口包；连接前校验接口已添加并保存 `connect_<接口名小写>.json` |

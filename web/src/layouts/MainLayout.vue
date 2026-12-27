@@ -31,6 +31,8 @@
         <router-view />
       </el-main>
     </el-container>
+
+    <SupportAssistant />
   </el-container>
 </template>
 
@@ -38,6 +40,7 @@
 import { onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowDown } from '@element-plus/icons-vue'
+import SupportAssistant from '@/components/SupportAssistant.vue'
 import { useAuthStore } from '@/stores/auth'
 
 const route = useRoute()

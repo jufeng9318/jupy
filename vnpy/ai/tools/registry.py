@@ -341,11 +341,13 @@ def get_registry() -> ToolRegistry:
         from .data_tools import register_data_tools
         from .strategy_tools import register_strategy_tools
         from .backtest_tools import register_backtest_tools
+        from .support_tools import register_support_tools
 
         registry: ToolRegistry = ToolRegistry()
         register_data_tools(registry)
         register_strategy_tools(registry)
         register_backtest_tools(registry)
+        register_support_tools(registry)
         _registry = registry
 
     return _registry

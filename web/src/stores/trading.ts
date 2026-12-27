@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import client from '@/api/client'
-import type { RowData } from '@/api/types'
+import type { GatewayCatalogItem, RowData } from '@/api/types'
 
 /**
  * The trading state of the platform.
@@ -8,6 +8,7 @@ import type { RowData } from '@/api/types'
 export const useTradingStore = defineStore('trading', {
   state: () => ({
     gateways: [] as string[],
+    catalog: [] as GatewayCatalogItem[],
     exchanges: [] as string[],
     contracts: [] as RowData[],
     gatewayName: '',
@@ -24,6 +25,25 @@ export const useTradingStore = defineStore('trading', {
     async loadGateways(): Promise<void> {
       const response = await client.get('/trading/gateways')
       this.gateways = response.data
+    },
+
+    async loadCatalog(): Promise<void> {
+      const response = await client.get('/trading/gateway-catalog')
+      this.catalog = response.data
+    },
+
+    async loadGatewayForm(gatewayName: string): Promise<GatewayCatalogItem> {
+      const response = await client.get(`/trading/gateways/${encodeURIComponent(gatewayName)}/form`)
+      return response.data
+    },
+
+    async addGateway(gatewayName: string): Promise<string> {
+      const response = await client.post(
+        `/trading/gateways/${encodeURIComponent(gatewayName)}/add`,
+        {},
+        { timeout: 600000 }
+      )
+      return response.data.message
     },
 
     async loadExchanges(): Promise<void> {

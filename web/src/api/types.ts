@@ -106,6 +106,33 @@ export interface KlineBar {
   open_interest: number
 }
 
+export interface GatewayField {
+  name: string
+  type: string
+  value: any
+  options: string[]
+  secret: boolean
+}
+
+export interface GatewayCatalogItem {
+  name: string
+  display_name: string
+  package: string
+  class_name: string
+  products: string[]
+  platforms: string[]
+  install_command: string
+  account_hint: string
+  notes: string
+  installed: boolean
+  registered: boolean
+  ready: boolean
+  platform_supported: boolean
+  fields: GatewayField[]
+  setting?: Record<string, any>
+  connect_file?: string
+}
+
 export interface SettingEntry {
   value: any
   type: string
@@ -188,4 +215,51 @@ export interface AiChatResult {
 export interface AiEvent {
   kind: string
   payload: Record<string, any>
+}
+
+export interface SupportSuggestion {
+  label: string
+  path: string
+}
+
+export interface SupportQuickQuestion {
+  id: string
+  label: string
+  question: string
+}
+
+export interface SupportStatus {
+  available: boolean
+  configured: boolean
+  model: string
+  message: string
+  quick_questions: SupportQuickQuestion[]
+}
+
+export interface SupportToolCall {
+  id?: string
+  name?: string
+  ok?: boolean
+  error?: any
+  result?: any
+}
+
+export interface SupportChatResult {
+  session_id: string
+  answer: string
+  source: string
+  topic_id: string
+  suggestions: SupportSuggestion[]
+  tool_calls: SupportToolCall[]
+  reason: string
+  steps: number
+  usage: Record<string, any>
+  warning?: string
+}
+
+export interface SupportMessage {
+  role: 'user' | 'assistant'
+  content: string
+  suggestions?: SupportSuggestion[]
+  toolNames?: string[]
 }

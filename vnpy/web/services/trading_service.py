@@ -20,6 +20,35 @@ from vnpy.trader.object import (
 from vnpy.trader.utility import get_digits
 
 from ..bridge.payloads import to_payload
+from .gateway_catalog import (
+    build_catalog,
+    build_form,
+    load_saved_setting,
+    save_saved_setting,
+)
+
+
+def coerce_setting(default_setting: dict[str, Any], setting: dict[str, Any]) -> dict[str, Any]:
+    """
+    Convert the submitted values to the types declared by the gateway.
+    """
+    coerced: dict[str, Any] = {}
+
+    for field_name, default_value in default_setting.items():
+        raw_value: Any = setting.get(field_name, default_value)
+
+        if isinstance(default_value, list):
+            coerced[field_name] = str(raw_value)
+            continue
+
+        field_type: type = type(default_value)
+
+        try:
+            coerced[field_name] = field_type(raw_value)
+        except (TypeError, ValueError):
+            coerced[field_name] = field_type()
+
+    return coerced
 
 
 # The data sources of each monitoring channel
@@ -37,9 +66,32 @@ CHANNEL_SOURCES: dict[str, str] = {
 
 def get_gateways(main_engine: MainEngine) -> list[str]:
     """
-    Return the names of the connected gateways.
+    Return the names of the registered gateways.
     """
     return list(main_engine.get_all_gateway_names())
+
+
+def get_gateway_catalog(main_engine: MainEngine) -> list[dict[str, Any]]:
+    """
+    Return the catalog of supported gateways and their status.
+    """
+    return build_catalog(main_engine)
+
+
+def get_gateway_form(main_engine: MainEngine, gateway_name: str) -> dict[str, Any]:
+    """
+    Return the connection form of a gateway.
+    """
+    return build_form(main_engine, gateway_name)
+
+
+def add_gateway(gateway_name: str) -> str:
+    """
+    Install and register a gateway selected from the web interface.
+    """
+    from ..core.runtime import get_runtime
+
+    return get_runtime().add_gateway(gateway_name)
 
 
 def get_exchanges(main_engine: MainEngine) -> list[str]:
@@ -56,16 +108,31 @@ def get_default_setting(main_engine: MainEngine, gateway_name: str) -> dict:
     setting: dict | None = main_engine.get_default_setting(gateway_name)
 
     if setting is None:
-        return {}
+        form: dict[str, Any] = build_form(main_engine, gateway_name)
+        return dict(form.get("setting") or {})
 
-    return dict(setting)
+    merged: dict[str, Any] = dict(setting)
+    saved: dict[str, Any] = load_saved_setting(gateway_name)
+
+    for key, value in saved.items():
+        if key in merged:
+            merged[key] = value
+
+    return merged
 
 
 def connect(main_engine: MainEngine, gateway_name: str, setting: dict) -> None:
     """
     Connect to a gateway with the given setting.
     """
-    main_engine.connect(setting, gateway_name)
+    if gateway_name not in main_engine.gateways:
+        raise ValueError(f"接口{gateway_name}尚未添加，请先在交易接口列表中点击添加")
+
+    default_setting: dict[str, Any] = dict(main_engine.get_default_setting(gateway_name) or {})
+    coerced: dict[str, Any] = coerce_setting(default_setting, setting) if default_setting else dict(setting)
+
+    save_saved_setting(gateway_name, coerced)
+    main_engine.connect(coerced, gateway_name)
 
 
 def disconnect(main_engine: MainEngine, gateway_name: str) -> None:

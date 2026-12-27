@@ -8,10 +8,12 @@ registry and the backtest records of different users never overlap.
 """
 
 import asyncio
+import threading
 from typing import Any
 
 from vnpy.event import EventEngine
 from vnpy.trader.engine import MainEngine
+from vnpy.trader.locale import _
 from vnpy.strategy_manager.engine import StrategyManagerEngine
 
 from .config import WebConfig, get_config
@@ -33,6 +35,7 @@ class Runtime:
 
         self.event_engine: EventEngine = EventEngine()
         self.main_engine: MainEngine = MainEngine(self.event_engine)
+        self.gateway_lock: threading.Lock = threading.Lock()
         self.register_optional_gateways()
 
         self.hub: EventHub = EventHub()
@@ -64,12 +67,58 @@ class Runtime:
         The gateway packages are optional dependencies, so a missing one
         is skipped instead of breaking the startup of the service.
         """
-        try:
-            from vnpy_ctp import CtpGateway    # type: ignore[import-not-found]
-        except ImportError:
-            return
+        from ..services.gateway_catalog import GATEWAY_SPECS, load_gateway_class
 
-        self.main_engine.add_gateway(CtpGateway)
+        for spec in GATEWAY_SPECS:
+            gateway_class: type | None = load_gateway_class(spec)
+            if gateway_class is None:
+                continue
+
+            try:
+                self.main_engine.add_gateway(gateway_class)
+            except Exception as e:
+                self.main_engine.write_log(
+                    f"加载接口{spec.name}失败：{e}",
+                    spec.name
+                )
+
+    def add_gateway(self, gateway_name: str) -> str:
+        """
+        Install and register one gateway selected from the web interface.
+        """
+        from ..services.gateway_catalog import (
+            current_platform,
+            get_spec,
+            install_gateway_package,
+            load_gateway_class_or_raise,
+            package_installed,
+        )
+
+        spec = get_spec(gateway_name)
+        if spec is None:
+            raise ValueError(_("找不到接口{}").format(gateway_name))
+
+        if current_platform() not in spec.platforms:
+            platforms: str = " / ".join(spec.platforms)
+            raise ValueError(_("{}不支持当前操作系统，请在{}上添加").format(spec.display_name, platforms))
+
+        with self.gateway_lock:
+            if gateway_name in self.main_engine.gateways:
+                return _("{}已经添加").format(spec.display_name)
+
+            if not package_installed(spec.package):
+                self.main_engine.write_log(_("正在安装接口包{}").format(spec.package), gateway_name)
+                install_gateway_package(spec.package)
+
+            gateway_class: type = load_gateway_class_or_raise(spec)
+
+            try:
+                self.main_engine.add_gateway(gateway_class)
+            except Exception as e:
+                raise ValueError(_("添加接口{}失败：{}").format(spec.display_name, e)) from e
+
+        self.main_engine.write_log(_("已添加接口{}").format(spec.display_name), gateway_name)
+        return _("已添加{}，现在可以填写连接信息").format(spec.display_name)
 
     def start(self) -> None:
         """

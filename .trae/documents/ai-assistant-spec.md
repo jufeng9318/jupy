@@ -413,6 +413,11 @@
 | MCP Server | `vnpy/ai/mcp/server.py`（新增） |
 | Web AI 适配层 | `vnpy/web/ai/routers/ai_router.py`、`services/ai_service.py`（新增） |
 | 前端 AI 面板 | `web/src/views/AiAssistant.vue`、`web/src/stores/ai.ts`（新增） |
+| 智能客服知识库与 prompt | `vnpy/ai/support.py`（新增） |
+| 客服只读平台工具 | `vnpy/ai/tools/support_tools.py`（新增） |
+| Web 客服适配层 | `vnpy/web/ai/routers/support_router.py`、`services/support_service.py`（新增） |
+| 前端全局客服面板 | `web/src/components/SupportAssistant.vue`（新增，挂载于 `MainLayout.vue`） |
+| 客服测试 | `tests/test_ai_support.py`（新增） |
 | AST 安全闸门 | `vnpy/web/security/ast_guard.py`（只读引用，不得放宽） |
 | 回测调度 | `vnpy/web/services/backtest_service.py`（复用） |
 | 策略写入服务 | `vnpy/web/services/strategy_service.py`（复用） |
@@ -428,3 +433,4 @@
 | 日期 | 说明 |
 | --- | --- |
 | 2026-12-17 | 初版：基于代码库分析（AST 闸门、策略管理、回测调度、归档、事件桥现状），确立「数据画像 + 写策略 + 回测闭环」范围，输出阶段 0–3 交付计划、工具契约层设计、proposal 闸门与审计方案 |
+| 2026-12-27 | 扩展 AI 智能客服：新增平台 FAQ 知识库与快捷问题、只读平台状态工具（`get_platform_overview`、`list_gateway_status`）、`/api/ai/support/*` 路由与全局悬浮客服面板；未配置模型时使用内置 FAQ 兜底，模型异常时自动回退；客服会话独立归档在 `ai_support/`，保持只读、不参与交易 |

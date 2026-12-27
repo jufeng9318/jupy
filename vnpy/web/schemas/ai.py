@@ -50,3 +50,14 @@ class AiProposalDecision(BaseModel):
     """
 
     reason: str = Field(default="", description="拒绝提案的原因")
+
+
+class SupportChatRequest(BaseModel):
+    """
+    The request of one turn with the AI customer support.
+    """
+
+    message: str = Field(description="用户咨询的问题")
+    session_id: str = Field(default="", description="客服会话编号，留空时自动创建")
+    page: str = Field(default="", description="用户当前所在页面的路径")
+    context: str = Field(default="", description="附加上下文，例如当前关注的数据或记录")

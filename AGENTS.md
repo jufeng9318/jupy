@@ -104,15 +104,18 @@ Linux 上 ta-lib 需源码编译（见 `install.sh`）；Docker 镜像已内置�
 ### Web 接口
 
 - 分层：`vnpy/web/core`（配置、运行时、路径、异常）、`vnpy/web/security`（AST 白名单、鉴权）、`vnpy/web/bridge`（事件桥接）、`vnpy/web/services`（业务适配）、`vnpy/web/routers`（HTTP 路由）、`vnpy/web/workers`（回测子进程）。
-- 页面结构：`web/src/layouts/MainLayout.vue` 的菜单顺序固定为总览、数据管理、交易、策略管理、回测、回测记录、全局配置；交易页 `Trading.vue` 直接嵌入 `Monitor.vue`，不再保留独立的实时监控路由与菜单，修改菜单或页面归属时需同步 `web/src/router/index.ts`。
+- 页面结构：`web/src/layouts/MainLayout.vue` 的菜单顺序固定为总览、数据管理、交易、策略管理、回测、回测记录、AI 助手、全局配置；交易页 `Trading.vue` 直接嵌入 `Monitor.vue`，不再保留独立的实时监控路由与菜单，修改菜单或页面归属时需同步 `web/src/router/index.ts`。全局悬浮的智能客服组件 `SupportAssistant.vue` 也挂载在 `MainLayout.vue`。
 - 事件桥接：`EventBridge` 通过 `EventEngine.register_general` 一次性接管全部事件，用 `loop.call_soon_threadsafe` 送入 asyncio 侧；tick 与 log 在 asyncio 侧限流合并。
 - 订阅者模型：每个 WebSocket 连接持有一个 `Subscriber`（channel 集合 + symbol 集合 + 独立队列），队列满时丢弃最旧帧，慢客户端不阻塞其他连接。
 - 源码安全：`vnpy/web/security/ast_guard.py` 是用户源码进入系统的唯一闸门，在「保存源码」与「启动回测」两个入口强制执行。桌面的 `check_syntax` 只做 `ast.parse`，两者不可互相替代。
 - 回测隔离：一个回测一个 `spawn` 子进程，进度经 `multiprocessing.Queue`，取消经 `multiprocessing.Event`；子进程入口 `backtest_worker_entry` 必须定义在模块级。参数优化同样在独立子进程中按参数组合顺序执行，每个组合归档为独立 run 并共享 `optimization_id`。
 - 回测超时：`BacktestService` 在进度轮询中检查超时，超时后先置位取消事件，仍未退出则终止子进程并标记失败。
 - 回测前校验：`BacktestService.start` 与 `start_optimization` 通过 `validate_contract_settings` 检查合约参数的 `long_rate`/`short_rate`/`size`/`pricetick`，缺失或不完整时返回 400。
-- 交易替代：`trading_router` 提供连接/断开网关（断开需 `VNPY_WEB_TRADING_ENABLED=1`）、合约查询（`flt` 大小写不敏感匹配并返回 `price_digits`）与活动委托列；前端交易页含合约查询与断开按钮，监控面板支持活动委托、单笔撤单与持仓回填平仓。
+- 交易替代：`trading_router` 提供连接/断开网关（连接与断开均需 `VNPY_WEB_TRADING_ENABLED=1`，连接前接口必须已添加）、合约查询（`flt` 大小写不敏感匹配并返回 `price_digits`）与活动委托列；`/api/trading/gateways` 返回已注册的接口名。前端交易页含接口目录、合约查询与断开按钮，监控面板支持活动委托、单笔撤单与持仓回填平仓。
+- 交易接口目录：`vnpy/web/services/gateway_catalog.py` 维护 25 个官方接口的安装包、字段、支持平台与连接说明（`GATEWAY_SPECS`），并同时作为 `pip install` 的白名单；`Runtime.register_optional_gateways` 启动时只自动注册本机已安装的接口包，`Runtime.add_gateway` 在 `gateway_lock` 下按需安装并注册。交易页可对目录中的接口执行「添加」：`POST /api/trading/gateways/{name}/add`（不在 `VNPY_WEB_TRADING_ENABLED` 保护范围内）会按白名单安装缺失的接口包并立即注册，无需重启；不支持当前系统的接口直接返回 400。`GET /api/trading/gateway-catalog` 与 `GET /api/trading/gateways/{name}/form` 供交易页展示目录、连接字段与账号说明；`trading_service.connect` 会按接口默认字段类型转换参数（`coerce_setting`），并把配置写入 `connect_<接口名小写>.json`，与桌面 `ConnectDialog` 共用、回填表单。
 - 微信配置：`settings_service` 将 `wechat.*` 字段独立保存到 `wechat_setting.json`，与桌面 `WechatEngine` 一致；V1.1 仅提供配置与说明。
+- AI 模型配置：Web 端在「全局配置 → 模型配置」与「AI 助手 → 模型配置」两处维护同一份每用户配置（`/api/ai/settings` → `<user_root>/ai_setting.json`），AI 助手与智能客服共用；支持 OpenAI 兼容服务，并可由 `VNPY_AI_BASE_URL` / `VNPY_AI_API_KEY` / `VNPY_AI_MODEL` 覆盖。
+- AI 智能客服：`vnpy/ai/support.py` 维护平台 FAQ 知识库、快捷问题与客服 system prompt；`vnpy/ai/tools/support_tools.py` 注册只读工具有关平台状态（`get_platform_overview`、`list_gateway_status`），与 AI 助手共用工具层，客服会话始终 `allow_write=False`，不暴露提案/回测写工具。`vnpy/web/ai/services/support_service.py` 与 `routers/support_router.py` 暴露 `GET /api/ai/support/status`、`POST /api/ai/support/chat`：未配置模型时由内置 FAQ 回答常见问题，模型调用失败也回退 FAQ。客服会话归档在 `<user_root>/ai_support/<session_id>/`（与 AI 助手 `ai_sessions/` 分离），前端入口为 `web/src/components/SupportAssistant.vue`（右下角悬浮抽屉，回答可附带页面跳转建议）。
 - 数据管理：`vnpy/web/routers/lab_router.py` 暴露 AlphaLab 数据概览、数据服务下载、CSV 导入导出与删除；前端 `web/src/views/DataManager.vue` 分为数据浏览、下载与导入、合约参数三个标签页；`lab_name` 与 `vt_symbol` 会进入文件路径，读写前必须经过 `sanitize_lab_name` / `validate_vt_symbol` 校验。
 - K 线行情：`vnpy/web/services/bar_service.py` 负责历史 K 线，数据源为用户 AlphaLab 或平台数据库，更长周期由 1 分钟线聚合；历史窗口以该合约最后一根 K 线为终点，已停止交易的合约同样可查。`vnpy/web/bridge/bar_bridge.py` 用 `BarGenerator` 从 tick 合成实时 1m/5m/15m K 线，经 `bar` 通道推送；前端 `web/src/stores/bar.ts` 合并历史与实时序列。
 - 多用户隔离：通过 `StrategyManagerEngine.__init__` 的可选 `base_path` 参数注入用户目录，不改动桌面端默认行为。
@@ -158,6 +161,9 @@ Linux 上 ta-lib 需源码编译（见 `install.sh`）；Docker 镜像已内置�
 - `runs/index.json` 的读改写必须通过 `BacktestRecorder.update_index` / `delete_run`（内含文件锁）；直接覆盖写会丢失并发任务。
 - 回测超时、服务重启留下的 `running` 记录会在启动时被标记为失败，不要依赖手动清理。
 - Web 端的回测子进程不继承父进程的运行时配置，`base_path` 等路径必须由父进程解析后通过 payload 传入。
+- 交易接口的安装包名只能来自 `gateway_catalog.GATEWAY_SPECS`，`install_gateway_package` 对非白名单包直接拒绝；新增官方接口时需同时登记 `GATEWAY_SPECS`，否则交易页目录看不到也装不上。
+- 交易页连接前必须先「添加」接口：`trading_service.connect` 会检查 `main_engine.gateways`，未注册时返回 400；`add_gateway` 不受实盘开关限制，而 `connect` / `disconnect` 受 `VNPY_WEB_TRADING_ENABLED` 控制。
+- 智能客服是只读的：它复用 AI 工具层但只允许 `Access.READ` 工具，新增客服能力时不要暴露写工具或交易工具；客服会话必须写入 `ai_support/`，不要混入 AI 助手的 `ai_sessions/`；新增 FAQ 主题后要确保 `QUICK_QUESTIONS` 的题目能匹配到对应主题。
 - `MainEngine.__init__` 会执行 `os.chdir(TRADER_DIR)`，进程内只能存在一个 `MainEngine` 实例。
 - `uvicorn --workers` 大于 1 会导致行情内存状态分裂，必须保持为 1。
 - 容器缺少 `TZ` 与 `tzdata` 时，`tzlocal` 解析出的时区不是本地时区，K 线时间会偏移。
