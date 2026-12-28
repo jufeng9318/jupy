@@ -136,7 +136,16 @@ def get_run(run_id: str, user_id: str = Depends(get_current_user)) -> dict[str, 
             detail="找不到该回测记录"
         )
 
-    return meta
+    from ..services.promotion_service import latest_summary
+
+    result: dict[str, Any] = dict(meta)
+    result["strategy_runs"] = get_runtime().strategy_run_service.list_runs_by_backtest(
+        user_id, run_id
+    )
+    result["latest_promotion"] = latest_summary(
+        user_id, backtest_run_id=run_id
+    )
+    return result
 
 
 @router.get("/runs/{run_id}/stats")
@@ -285,6 +294,16 @@ def delete_run(run_id: str, user_id: str = Depends(require_operator)) -> dict[st
     """
     Delete a backtest record.
     """
+    linked: list[dict[str, Any]] = get_runtime().strategy_run_service.list_runs_by_backtest(
+        user_id, run_id
+    )
+    if linked:
+        run_ids: str = "、".join(str(item.get("run_id", "")) for item in linked)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"该回测记录仍被运行实例引用（{run_ids}），请先删除运行实例",
+        )
+
     get_recorder(user_id).delete_run(run_id)
     return {"ok": True}
 

@@ -398,6 +398,14 @@ def test_strategy_run_lifecycle_attribution_and_reconciliation(
     assert detail["positions"][0]["last_price"] == 12.6
 
     response = client.post(f"/api/strategy-runs/{run_id}/start", headers=headers)
+    assert response.status_code == 400, response.text
+    assert "残留持仓" in response.json()["detail"]
+
+    response = client.post(
+        f"/api/strategy-runs/{run_id}/start",
+        json={"confirm_restart": True},
+        headers=headers,
+    )
     assert response.status_code == 200, response.text
     restart: dict[str, Any] = response.json()
     assert restart["status"] == "running"

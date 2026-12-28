@@ -28,3 +28,4 @@
 
    strategy_manager.md
    web_interface.md
+   strategy_ops_sop.md

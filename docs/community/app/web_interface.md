@@ -66,8 +66,8 @@ uvicorn vnpy.web.server:app --host 0.0.0.0 --port 8000 --workers 1
 | 交易 | 交易接口目录与连接说明、网关连接/断开、紧急停止与解除、内置模拟盘与模拟行情、合约查询、交易下单表单、K 线行情与实时监控面板 |
 | 策略管理 | 策略列表、新建/导入/删除、源码在线编辑、参数配置与回测入口 |
 | 回测 | 选择数据目录、合约、周期与信号启动回测或参数优化，查看进度与结果 |
-| 回测记录 | 历史回测结果、绩效指标、逐日数据、K 线、源码快照、委托/成交下载、一键复跑与同批优化结果 |
-| 策略运行 | 将 Alpha 策略运行在模拟盘 PAPER 上，支持创建、启动、暂停、恢复、停止、删除、持仓与盈亏归因、对账、风控拒单与告警/日志查看 |
+| 回测记录 | 历史回测结果、绩效指标、逐日数据、K 线、源码快照、委托/成交下载、一键复跑与同批优化结果，支持从回测创建策略运行与查看上线验收 |
+| 策略运行 | 将 Alpha 策略运行在模拟盘 PAPER 上，支持创建/编辑/复制、启停、暂停恢复、停止收尾平仓、持仓与盈亏归因、对账、活动告警与确认、运维总览与待办、上线验收记录与阈值配置 |
 | AI 助手 | 数据画像、策略生成提案、人工确认写入与回测、模型配置与会话记录 |
 | 全局配置 | 字体、日志、邮件、数据服务、数据库、微信推送、模型配置及连接测试 |
 
@@ -125,6 +125,35 @@ uvicorn vnpy.web.server:app --host 0.0.0.0 --port 8000 --workers 1
 
 策略运行接口：`GET /api/strategy-runs`（列表）、`POST /api/strategy-runs`（创建）、`GET /api/strategy-runs/{run_id}`（详情）、`GET /api/strategy-runs/{run_id}/reconciliation`（对账）、`POST /api/strategy-runs/{run_id}/start`、`/pause`、`/resume`、`/stop`、`DELETE /api/strategy-runs/{run_id}`。
 
+#### 从回测到策略运行（交接与追溯）
+
+在「回测记录」详情页点击「创建策略运行」，或调用 `POST /api/strategy-runs/from-backtest`（写接口，要求 `trader`/`admin`），可直接基于一条成功回测记录创建运行实例：
+
+- 请求字段：`backtest_run_id`（必填）、可选 `setting`（覆盖回测参数）、`risk`（四项风控限额）与 `ignore_source_mismatch`（默认 `false`）；
+- 校验：回测记录必须属于当前用户且状态为 `success`；日线回测（`interval=d`）不支持交接；合约参数与信号必须完整；创建前会再次执行 AST 源码校验并比对当前策略源码哈希与回测 `meta.json` 中的 `source_hash`，不一致时返回 400，前端提示并由用户确认后以 `ignore_source_mismatch=true` 显式覆盖；
+- 追溯：运行实例保存 `origin`（`backtest_run_id`、`source_hash`、`data_hash`、`linked_at`、`source_mismatch`、`cloned_from`），快照返回 `origin`、`current_source_hash` 与 `source_drift`；运行列表/详情展示来源回测与源码漂移标记；
+- 回测归档 `meta.json` 与 `runs/index.json` 不因交接改变；回测详情 `GET /api/backtests/runs/{run_id}` 返回关联运行实例列表 `strategy_runs` 与最近验收摘要 `latest_promotion`；仍被运行实例引用的回测记录调用 `DELETE /api/backtests/runs/{run_id}` 会返回 400。
+
+#### 上线准入检查与验收记录
+
+「策略运行」页提供「上线验收」标签页，也可在回测详情或运行详情打开「上线准入」对话框：选择基准回测、候选运行实例与目标（`paper`/`live`，`live` 需填写网关名），执行检查并保存不可变的验收记录。
+
+- 检查接口：`POST /api/promotions/checks`，请求字段 `strategy_name`、`backtest_run_id`、`candidate_run_id`、`target`（`paper`/`live`）、`gateway_name`；返回 `checked_at`、`inputs`、`thresholds`、`checks`、`ready`、`fail_count`、`warn_count` 与结果指纹 `fingerprint`。检查项覆盖合约参数、源码安全、回测状态、回测指标阈值、源码一致性、数据指纹一致性、运行配置匹配、运行活跃度（`bars_processed>0`）、对账一致性、风控限额与实盘专属检查（开关、接口已添加、非紧急停止）；
+- 阈值接口：`GET /api/promotions/settings`（登录可读）与 `PUT /api/promotions/settings`（`trader`/`admin`），字段 `min_total_return`、`min_sharpe_ratio`、`max_drawdown_percent`，均为非负数或 `null` 表示不限制，按用户保存到 `<user_root>/promotion_setting.json`；
+- 记录接口：`POST /api/promotions`（要求操作员，保存验收决定）与 `GET /api/promotions`（支持 `strategy_name`、`backtest_run_id`、`candidate_run_id` 过滤）、`GET /api/promotions/{promotion_id}`；记录保存在 `<user_root>/strategy_promotions/<promotion_id>.json`，一经保存不可修改；
+- 决策规则：保存请求包含 `decision`（`promote`/`defer`）、`note`、`fingerprint`、`override`、`override_reason`；指纹与当前重新计算结果不一致返回 409，要求重新检查；存在 `fail` 时 `promote` 未豁免返回 400，`trader` 请求豁免返回 403，只有 `admin` 可填写豁免原因并留痕；`defer` 允许存在失败项。回测详情与运行详情返回 `latest_promotion` 摘要（仅当前用户记录）。
+
+#### 运行期监控、告警与运维操作
+
+后台监控服务 `RunMonitorService` 按 `VNPY_WEB_STRATEGY_RUN_MONITOR_INTERVAL`（默认 10 秒，`0` 关闭）轮询当前所有用户的运行实例，检测行情停滞（`stale_feed`）、活动委托滞留（`stale_order:<vt_orderid>`）、源码漂移（`source_drift`）、策略级对账差异（`reconciliation_diff`）、风控拒单频发（`risk_rejection`）与当日亏损预警（`daily_loss_warning`）。告警按固定 `key` 去重并记录于 `monitor_alerts`，状态为 `active`/`resolved`，支持确认（`acknowledged`、`ack_by`、`ack_at`）；实例停止、风控停机、异常、中断、删除或服务重启恢复时自动解除活动告警。新告警与确认变化通过 WebSocket 类型 `strategy_run_alert` 只推送给实例所属用户；运维总览接口 `GET /api/strategy-runs/overview` 返回健康级别（`normal`/`warning`/`error`）、待办统计（`paused`/`interrupted`/`error`/`risk_stopped`）与运行摘要；确认接口为 `POST /api/strategy-runs/{run_id}/alerts/{alert_id}/ack`（要求操作员，`viewer` 返回 403）。
+
+运维接口与操作语义：
+
+- `PUT /api/strategy-runs/{run_id}/config`：仅 `created` 状态可修改 `vt_symbols`、`interval`、`lab_name`、`signal_name`、`setting`、`risk`，写日志「配置已更新」；
+- `POST /api/strategy-runs/{run_id}/clone`：复制配置与 `origin`（新实例 `origin.cloned_from` 记录来源实例），支持覆盖字段，不继承运行态，写日志；
+- `POST /api/strategy-runs/{run_id}/stop-with-flatten`：已创建实例不可用；紧急停止或模拟盘未连接时返回 400；先停止/撤单，再按模拟盘最新价对本实例归因持仓提交反向平仓委托，返回 `submitted` 与 `unflattened`；审计动作 `strategy_run_flatten` 成功与失败均记录；模拟盘共享账户中同合约的其他持仓不会被扩大平仓数量；
+- `POST /api/strategy-runs/{run_id}/start`：可选请求体 `{"confirm_restart": bool}`。对曾经启动过的实例，若策略级或模拟盘同合约存在残留净持仓且未确认，返回 400 并提示残留持仓；确认后清空策略级状态并启动，日志记录「已确认重启（存在残留持仓）」；首次启动或重启时无残留持仓无需确认。
+
 ### K 线行情
 
 交易页右侧的 K 线卡片支持 1 分钟、5 分钟、15 分钟、1 小时和日线五个周期，数据来源可在「用户数据」与「平台数据库」之间切换：
@@ -156,6 +185,12 @@ uvicorn vnpy.web.server:app --host 0.0.0.0 --port 8000 --workers 1
 | `VNPY_WEB_GATEWAY_RECONNECT_DELAY` | `2` | 网关断线后首次自动重连延迟（秒），之后指数退避 |
 | `VNPY_WEB_GATEWAY_RECONNECT_MAX_DELAY` | `60` | 网关自动重连最大退避间隔（秒） |
 | `VNPY_WEB_GATEWAY_CONNECT_GRACE` | `15` | 发起连接后等待网关进入已连接状态的宽限期（秒），期间不触发重连 |
+| `VNPY_WEB_STRATEGY_RUN_MONITOR_INTERVAL` | `10` | 策略运行监控轮询间隔（秒），`0` 关闭后台监控 |
+| `VNPY_WEB_RUN_STALE_TICK_SECONDS` | `300` | 运行实例行情停滞告警阈值（秒） |
+| `VNPY_WEB_RUN_ORDER_STALE_SECONDS` | `300` | 活动委托滞留告警阈值（秒） |
+| `VNPY_WEB_RUN_REJECT_WINDOW_SECONDS` | `300` | 风控拒单频发统计窗口（秒） |
+| `VNPY_WEB_RUN_REJECT_THRESHOLD` | `5` | 统计窗口内风控拒单告警阈值（次） |
+| `VNPY_WEB_RUN_LOSS_WARN_RATIO` | `0.8` | 当日亏损接近限额的预警比例 |
 | `VNPY_WEB_MAX_BACKTESTS` | `2` | 同时运行的回测任务上限 |
 | `VNPY_WEB_MAX_QUEUED_BACKTESTS` | `20` | 等待执行槽位的回测排队上限 |
 | `VNPY_WEB_BACKTEST_TIMEOUT` | `7200` | 回测任务超时时间（秒） |
@@ -178,6 +213,8 @@ Web 服务按用户隔离策略与回测数据，全局配置（数据服务、�
         │   ├── strategies/<name>.py
         │   └── runs/
         ├── strategy_runs/             策略自动运行记录 <run_id>.json
+        ├── promotion_setting.json     用户级上线验收阈值
+        ├── strategy_promotions/       不可变上线验收记录 <promotion_id>.json
         └── lab/<lab_name>/            AlphaLab 数据目录
 ```
 
@@ -191,7 +228,7 @@ Web 服务按用户隔离策略与回测数据，全局配置（数据服务、�
 
 - `admin`：首个注册的账号自动成为管理员；
 - `trader`：后续注册的普通账号，可进行策略、数据、回测与交易操作；
-- `viewer`：只读角色，可查看策略、回测记录、策略运行、数据与监控快照，但保存策略、导入/删除数据、启动回测/优化、创建或控制策略运行、修改全局配置、下单/撤单、连接/断开网关、添加接口与查看交易审计等写操作一律返回 403。
+- `viewer`：只读角色，可查看策略、回测记录、策略运行与运维总览、上线验收检查与记录、数据与监控快照，但保存策略、导入/删除数据、启动回测/优化、创建/编辑/复制/控制策略运行、确认告警、修改验收阈值或保存验收记录、修改全局配置、下单/撤单、连接/断开网关、添加接口与查看交易审计等写操作一律返回 403。
 
 ### 源码安全校验
 
@@ -284,8 +321,9 @@ Web 服务与交易网关必须在同一进程（`uvicorn --workers` 必须为 1
 | 认证 | `/api/auth` | 注册、登录、当前用户 |
 | 交易 | `/api/trading` | 接口目录、连接表单、添加接口、合约查询、行情快照、历史 K 线、连接/断开网关、实盘二次确认令牌、下单、撤单、订阅、交易审计、交易状态（含网关监控）、紧急停止/解除、对账（含成交回报对账）、模拟行情推送、模拟账户重置与模拟盘合约规则 |
 | 策略 | `/api/strategies` | 策略增删改查、模板新建、源码导入、源码读写、参数反射 |
-| 策略运行 | `/api/strategy-runs` | 模拟盘策略实例的创建、启停/暂停恢复、详情、对账与删除 |
-| 回测 | `/api/backtests` | 启动回测、任务状态、取消、回测记录 |
+| 策略运行 | `/api/strategy-runs` | 模拟盘策略实例的创建、回测交接、编辑/复制、启停/暂停恢复、收尾平仓、告警确认、运维总览、对账与删除 |
+| 上线验收 | `/api/promotions` | 准入检查、阈值设置、验收记录保存与查询 |
+| 回测 | `/api/backtests` | 启动回测、任务状态、取消、回测记录（含关联运行与最近验收摘要） |
 | 数据管理 | `/api/lab` | 数据浏览、下载、CSV 导入导出、合约配置 |
 | 全局配置 | `/api/settings` | 配置分组读写、连接测试 |
 | AI 助手与客服 | `/api/ai` | 模型配置、AI 会话与提案、智能客服状态与对话 |
@@ -335,7 +373,7 @@ Alpha 回测默认按 **A 股主板**规则近似，目标市场不同可通过�
 {"type": "backtest_progress", "task_id": "...", "status": "running", "percent": 42, "queue_position": 0}
 ```
 
-`backtest_progress` 只推送给任务所属用户的连接，不会广播给其他用户；排队中的任务 `status` 为 `pending`，`queue_position` 为当前排队位次。
+`backtest_progress` 只推送给任务所属用户的连接，不会广播给其他用户；排队中的任务 `status` 为 `pending`，`queue_position` 为当前排队位次。策略运行状态/持仓/委托/成交/日志/告警变化通过 `strategy_run` 推送给所属用户；告警创建、更新与确认通过 `strategy_run_alert` 推送给所属用户（`data` 含 `run_id`、`id`、`kind`、`key`、`severity`、`status`、`message`、`evidence`、`created_at`、`acknowledged` 等字段）。
 
 各通道的主键与前端 upsert 策略与桌面端的 Monitor 控件一致：
 

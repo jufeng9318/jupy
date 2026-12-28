@@ -12,6 +12,8 @@
             <el-button size="small" :disabled="!runId" @click="onDownload('orders')">下载委托</el-button>
             <el-button size="small" :disabled="!runId" @click="onDownload('trades')">下载成交</el-button>
             <el-button size="small" :disabled="!runId" @click="onAskAi">AI 解读</el-button>
+            <el-button size="small" :disabled="!runId" @click="onOpenPromotion">上线准入</el-button>
+            <el-button size="small" type="success" :disabled="!runId" @click="openHandoff">创建策略运行</el-button>
             <el-button size="small" type="primary" :disabled="!runId" @click="onRerun">一键复跑</el-button>
           </div>
         </div>
@@ -100,6 +102,100 @@
       </el-table>
     </el-card>
 
+    <el-card shadow="never" class="section">
+      <template #header>关联策略运行与上线验收</template>
+      <el-descriptions :column="3" border size="small">
+        <el-descriptions-item label="关联运行实例">
+          {{ linkedRuns.length ? linkedRuns.map(item => item.run_id).join('、') : '-' }}
+        </el-descriptions-item>
+        <el-descriptions-item label="最近验收决定">
+          {{ meta.latest_promotion ? `${meta.latest_promotion.promotion_id} / ${meta.latest_promotion.decision}` : '-' }}
+        </el-descriptions-item>
+        <el-descriptions-item label="验收目标">
+          {{ meta.latest_promotion ? meta.latest_promotion.target : '-' }}
+        </el-descriptions-item>
+      </el-descriptions>
+      <el-table
+        v-if="linkedRuns.length"
+        :data="linkedRuns"
+        size="small"
+        border
+        stripe
+        class="section"
+      >
+        <el-table-column prop="run_id" label="运行实例" min-width="200" />
+        <el-table-column prop="status" label="状态" width="110" />
+        <el-table-column prop="strategy_name" label="策略" width="160" />
+      </el-table>
+    </el-card>
+
+    <el-dialog v-model="handoffVisible" title="从回测创建策略运行" width="620px">
+      <el-alert
+        v-if="!handoffSupported"
+        type="warning"
+        :closable="false"
+        class="section"
+        title="当前回测周期为日线，策略自动运行仅支持 1m/5m/15m/1h，无法从该回测创建运行实例"
+      />
+      <el-form label-width="120px" size="small">
+        <el-form-item label="策略">
+          <span>{{ meta.strategy_name }}</span>
+        </el-form-item>
+        <el-form-item label="合约代码">
+          <el-input v-model="handoffForm.vt_symbols_text" placeholder="多个合约用英文逗号分隔" />
+        </el-form-item>
+        <el-form-item label="K线周期">
+          <el-select v-model="handoffForm.interval">
+            <el-option label="1分钟" value="1m" />
+            <el-option label="5分钟" value="5m" />
+            <el-option label="15分钟" value="15m" />
+            <el-option label="1小时" value="1h" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="数据目录">
+          <el-input v-model="handoffForm.lab_name" />
+        </el-form-item>
+        <el-form-item label="信号文件">
+          <el-input v-model="handoffForm.signal_name" placeholder="可留空" />
+        </el-form-item>
+        <el-form-item label="策略参数 JSON">
+          <el-input v-model="handoffForm.setting_text" type="textarea" :rows="4" spellcheck="false" />
+        </el-form-item>
+        <el-form-item label="单笔数量上限">
+          <el-input-number v-model="handoffForm.max_order_volume" :min="0" :step="100" controls-position="right" />
+        </el-form-item>
+        <el-form-item label="总仓上限">
+          <el-input-number v-model="handoffForm.max_position" :min="0" :step="100" controls-position="right" />
+        </el-form-item>
+        <el-form-item label="当日亏损上限">
+          <el-input-number v-model="handoffForm.max_daily_loss" :min="0" :step="100" controls-position="right" />
+        </el-form-item>
+        <el-form-item label="每分钟下单上限">
+          <el-input-number v-model="handoffForm.max_orders_per_minute" :min="0" :step="1" controls-position="right" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="handoffVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="handoffCreating"
+          :disabled="!handoffSupported"
+          @click="onCreateFromBacktest"
+        >
+          创建并追溯
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <PromotionDialog
+      v-model="promotionVisible"
+      :backtest-run-id="runId"
+      :strategy-name="String(meta.strategy_name || '')"
+      :candidate-run-id="linkedRuns.length ? linkedRuns[0].run_id : ''"
+      :candidate-options="linkedRuns"
+      @saved="onPromotionSaved"
+    />
+
     <el-dialog v-model="sourceVisible" title="策略源码快照" width="80%">
       <pre class="source-view">{{ sourceCode }}</pre>
     </el-dialog>
@@ -109,18 +205,35 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import client from '@/api/client'
 import PerformanceChart from '@/components/PerformanceChart.vue'
 import KlineChart from '@/components/KlineChart.vue'
+import PromotionDialog from '@/components/PromotionDialog.vue'
+import { useStrategyRunStore } from '@/stores/strategyRun'
 import { useStrategyStore } from '@/stores/strategy'
 import type { BacktestRun, KlineBar } from '@/api/types'
 
 const route = useRoute()
 const router = useRouter()
 const strategyStore = useStrategyStore()
+const strategyRunStore = useStrategyRunStore()
 
 const runId = ref('')
+const handoffVisible = ref(false)
+const handoffCreating = ref(false)
+const promotionVisible = ref(false)
+const handoffForm = ref({
+  vt_symbols_text: '',
+  interval: '1m',
+  lab_name: 'default',
+  signal_name: '',
+  setting_text: '{}',
+  max_order_volume: 0,
+  max_position: 0,
+  max_daily_loss: 0,
+  max_orders_per_minute: 0
+})
 const meta = ref<any>({})
 const stats = ref<any>({})
 const dailyRows = ref<any[]>([])
@@ -134,6 +247,8 @@ const logExists = ref(false)
 
 const statsRows = computed(() => Object.entries(stats.value).map(([key, value]) => ({ key, value })))
 const dailyColumns = computed(() => (dailyRows.value.length ? Object.keys(dailyRows.value[0]) : []))
+const linkedRuns = ref<any[]>([])
+const handoffSupported = computed<boolean>(() => meta.value.interval !== 'd')
 
 function format(value: any): string {
   const number: number = Number(value || 0)
@@ -195,6 +310,7 @@ async function loadDetail(): Promise<void> {
   }
 
   meta.value = (await client.get(`/backtests/runs/${runId.value}`)).data
+  linkedRuns.value = meta.value.strategy_runs || []
   stats.value = (await client.get(`/backtests/runs/${runId.value}/stats`)).data
 
   const daily: any[] = (await client.get(`/backtests/runs/${runId.value}/daily`)).data
@@ -213,6 +329,112 @@ async function loadDetail(): Promise<void> {
       optimizationRuns.value = []
     }
   }
+}
+
+function openHandoff(): void {
+  if (!runId.value) {
+    return
+  }
+
+  const supportedIntervals: string[] = ['1m', '5m', '15m', '1h']
+  const interval: string = supportedIntervals.includes(String(meta.value.interval || ''))
+    ? String(meta.value.interval)
+    : '1m'
+  handoffForm.value = {
+    vt_symbols_text: (meta.value.vt_symbols || []).join(','),
+    interval,
+    lab_name: String(meta.value.lab_name || 'default'),
+    signal_name: String(meta.value.signal_name || ''),
+    setting_text: JSON.stringify(meta.value.setting || {}, null, 2),
+    max_order_volume: 0,
+    max_position: 0,
+    max_daily_loss: 0,
+    max_orders_per_minute: 0
+  }
+  handoffVisible.value = true
+}
+
+async function onCreateFromBacktest(): Promise<void> {
+  const vtSymbols: string[] = handoffForm.value.vt_symbols_text
+    .split(/[,，\s]+/)
+    .map(item => item.trim())
+    .filter(item => item.length > 0)
+  if (!vtSymbols.length) {
+    ElMessage.warning('请至少填写一个合约代码')
+    return
+  }
+
+  let setting: Record<string, any> = {}
+  try {
+    const parsed: any = JSON.parse(handoffForm.value.setting_text || '{}')
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      ElMessage.error('策略参数必须是 JSON 对象')
+      return
+    }
+    setting = parsed
+  } catch (error) {
+    ElMessage.error('策略参数 JSON 格式错误')
+    return
+  }
+
+  const payload: Record<string, any> = {
+    backtest_run_id: runId.value,
+    setting,
+    risk: {
+      max_order_volume: Number(handoffForm.value.max_order_volume || 0),
+      max_position: Number(handoffForm.value.max_position || 0),
+      max_daily_loss: Number(handoffForm.value.max_daily_loss || 0),
+      max_orders_per_minute: Number(handoffForm.value.max_orders_per_minute || 0)
+    }
+  }
+
+  handoffCreating.value = true
+  try {
+    try {
+      const snapshot = await strategyRunStore.createFromBacktest(payload)
+      handoffVisible.value = false
+      ElMessage.success(`策略运行实例已创建：${snapshot.run_id}`)
+      await loadDetail()
+      return
+    } catch (error: any) {
+      const detail: string = String(error?.response?.data?.detail || '')
+      if (error?.response?.status === 400 && detail.includes('源码') && detail.includes('不一致')) {
+        try {
+          await ElMessageBox.confirm(detail, '源码不一致', {
+            type: 'warning',
+            confirmButtonText: '覆盖并创建',
+            cancelButtonText: '取消'
+          })
+        } catch (confirmError) {
+          return
+        }
+        const snapshot = await strategyRunStore.createFromBacktest({
+          ...payload,
+          ignore_source_mismatch: true
+        })
+        handoffVisible.value = false
+        ElMessage.success(`策略运行实例已创建：${snapshot.run_id}`)
+        await loadDetail()
+      }
+    }
+  } finally {
+    handoffCreating.value = false
+  }
+}
+
+function onOpenPromotion(): void {
+  if (!runId.value) {
+    return
+  }
+  if (!linkedRuns.value.length) {
+    ElMessage.warning('请先基于该回测创建策略运行实例，再执行上线准入检查')
+    return
+  }
+  promotionVisible.value = true
+}
+
+async function onPromotionSaved(): Promise<void> {
+  await loadDetail()
 }
 
 async function onShowSource(): Promise<void> {

@@ -36,7 +36,7 @@ class DataProxy:
     def _comparison_series(self, value: object) -> pl.Series:
         """Normalize comparison results to an Int32 series."""
         if isinstance(value, pl.Series):
-            return value.cast(pl.Int32)
+            return cast(pl.Series, value.cast(pl.Int32))
 
         if isinstance(value, bool):
             return pl.Series(name="data", values=[int(value)] * len(self.df))

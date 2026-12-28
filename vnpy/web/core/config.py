@@ -69,6 +69,12 @@ class WebConfig(BaseModel):
     gateway_reconnect_delay: float = 2.0
     gateway_reconnect_max_delay: float = 60.0
     gateway_connect_grace: float = 15.0
+    strategy_run_monitor_interval: float = 10.0
+    run_stale_tick_seconds: float = 300.0
+    run_order_stale_seconds: float = 300.0
+    run_reject_window_seconds: float = 300.0
+    run_reject_threshold: int = 5
+    run_loss_warn_ratio: float = 0.8
     max_concurrent_backtests: int = 2
     max_queued_backtests: int = 20
     backtest_timeout: int = 2 * 3600
@@ -131,6 +137,24 @@ def get_config() -> WebConfig:
         ),
         gateway_connect_grace=float(
             os.environ.get("VNPY_WEB_GATEWAY_CONNECT_GRACE", 15.0)
+        ),
+        strategy_run_monitor_interval=float(
+            os.environ.get("VNPY_WEB_STRATEGY_RUN_MONITOR_INTERVAL", 10.0)
+        ),
+        run_stale_tick_seconds=float(
+            os.environ.get("VNPY_WEB_RUN_STALE_TICK_SECONDS", 300.0)
+        ),
+        run_order_stale_seconds=float(
+            os.environ.get("VNPY_WEB_RUN_ORDER_STALE_SECONDS", 300.0)
+        ),
+        run_reject_window_seconds=float(
+            os.environ.get("VNPY_WEB_RUN_REJECT_WINDOW_SECONDS", 300.0)
+        ),
+        run_reject_threshold=int(
+            os.environ.get("VNPY_WEB_RUN_REJECT_THRESHOLD", 5)
+        ),
+        run_loss_warn_ratio=float(
+            os.environ.get("VNPY_WEB_RUN_LOSS_WARN_RATIO", 0.8)
         ),
         max_concurrent_backtests=max_concurrent,
         max_queued_backtests=int(os.environ.get("VNPY_WEB_MAX_QUEUED_BACKTESTS", 20)),

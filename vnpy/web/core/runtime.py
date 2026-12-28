@@ -74,8 +74,10 @@ class Runtime:
         self.strategy_run_service: StrategyRunService = StrategyRunService(self)
 
         from ..services.gateway_monitor import GatewayMonitorService
+        from ..services.run_monitor import RunMonitorService
 
         self.gateway_monitor: GatewayMonitorService = GatewayMonitorService(self)
+        self.run_monitor: RunMonitorService = RunMonitorService(self)
 
     def register_optional_gateways(self) -> None:
         """
@@ -144,6 +146,7 @@ class Runtime:
         loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
         self.loop = loop
         self.gateway_monitor.start()
+        self.run_monitor.start()
         self.bridge.start(loop, self.event_engine)
         self.backtest_service.bind_loop(loop)
 
@@ -153,6 +156,7 @@ class Runtime:
         """
         self.loop = None
         self.gateway_monitor.stop()
+        self.run_monitor.stop()
         self.strategy_run_service.close()
         self.bridge.stop()
         self.backtest_service.cleanup()

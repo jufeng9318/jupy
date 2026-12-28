@@ -2,6 +2,8 @@ import { defineStore } from 'pinia'
 import client from '@/api/client'
 import type {
   StrategyRun,
+  StrategyRunFlattenResult,
+  StrategyRunOverview,
   StrategyRunReconciliation
 } from '@/api/types'
 
@@ -13,6 +15,7 @@ export const useStrategyRunStore = defineStore('strategyRun', {
     runs: [] as StrategyRun[],
     current: null as StrategyRun | null,
     reconciliation: null as StrategyRunReconciliation | null,
+    overview: null as StrategyRunOverview | null,
     loading: false
   }),
 
@@ -27,6 +30,12 @@ export const useStrategyRunStore = defineStore('strategyRun', {
       }
     },
 
+    async fetchOverview(): Promise<StrategyRunOverview> {
+      const response = await client.get('/strategy-runs/overview')
+      this.overview = response.data
+      return response.data
+    },
+
     async create(payload: Record<string, any>): Promise<StrategyRun> {
       const response = await client.post('/strategy-runs', payload)
       const snapshot: StrategyRun = response.data
@@ -34,8 +43,31 @@ export const useStrategyRunStore = defineStore('strategyRun', {
       return snapshot
     },
 
-    async start(runId: string): Promise<StrategyRun> {
-      const response = await client.post(`/strategy-runs/${runId}/start`)
+    async createFromBacktest(payload: Record<string, any>): Promise<StrategyRun> {
+      const response = await client.post('/strategy-runs/from-backtest', payload)
+      const snapshot: StrategyRun = response.data
+      this.updateRun(snapshot)
+      return snapshot
+    },
+
+    async updateConfig(runId: string, payload: Record<string, any>): Promise<StrategyRun> {
+      const response = await client.put(`/strategy-runs/${runId}/config`, payload)
+      const snapshot: StrategyRun = response.data
+      this.updateRun(snapshot)
+      return snapshot
+    },
+
+    async cloneRun(runId: string, payload: Record<string, any> = {}): Promise<StrategyRun> {
+      const response = await client.post(`/strategy-runs/${runId}/clone`, payload)
+      const snapshot: StrategyRun = response.data
+      this.updateRun(snapshot)
+      return snapshot
+    },
+
+    async start(runId: string, confirmRestart = false): Promise<StrategyRun> {
+      const response = await client.post(`/strategy-runs/${runId}/start`, {
+        confirm_restart: confirmRestart
+      })
       this.updateRun(response.data)
       return response.data
     },
@@ -56,6 +88,18 @@ export const useStrategyRunStore = defineStore('strategyRun', {
       const response = await client.post(`/strategy-runs/${runId}/stop`)
       this.updateRun(response.data)
       return response.data
+    },
+
+    async stopWithFlatten(runId: string): Promise<StrategyRunFlattenResult> {
+      const response = await client.post(`/strategy-runs/${runId}/stop-with-flatten`)
+      const result: StrategyRunFlattenResult = response.data
+      this.updateRun(result.run)
+      return result
+    },
+
+    async ackAlert(runId: string, alertId: string): Promise<void> {
+      await client.post(`/strategy-runs/${runId}/alerts/${alertId}/ack`)
+      await this.fetchDetail(runId)
     },
 
     async remove(runId: string): Promise<void> {
@@ -86,7 +130,7 @@ export const useStrategyRunStore = defineStore('strategyRun', {
       const index: number = this.runs.findIndex(item => item.run_id === snapshot.run_id)
 
       if (index >= 0) {
-        this.runs.splice(index, 1, snapshot)
+        this.runs.splice(index, 1, { ...this.runs[index], ...snapshot })
       } else {
         this.runs.unshift(snapshot)
       }

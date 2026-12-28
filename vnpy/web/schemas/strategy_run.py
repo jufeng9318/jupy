@@ -32,3 +32,41 @@ class StrategyRunCreate(BaseModel):
     signal_name: str = ""
     setting: dict[str, Any] = Field(default_factory=dict)
     risk: StrategyRunRisk = Field(default_factory=StrategyRunRisk)
+
+
+class StrategyRunFromBacktestRequest(BaseModel):
+    """
+    Request of creating a strategy run from a backtest record.
+    """
+
+    backtest_run_id: str
+    setting: dict[str, Any] | None = None
+    risk: StrategyRunRisk = Field(default_factory=StrategyRunRisk)
+    ignore_source_mismatch: bool = False
+
+
+class StrategyRunConfigUpdate(BaseModel):
+    """
+    Request of updating the configuration of a created run.
+    """
+
+    vt_symbols: list[str] | None = None
+    interval: str | None = None
+    lab_name: str | None = None
+    signal_name: str | None = None
+    setting: dict[str, Any] | None = None
+    risk: StrategyRunRisk | None = None
+
+
+class StrategyRunCloneRequest(StrategyRunConfigUpdate):
+    """
+    Request of cloning the configuration of a run.
+    """
+
+
+class StrategyRunStartRequest(BaseModel):
+    """
+    Request of starting a run with optional restart confirmation.
+    """
+
+    confirm_restart: bool = False

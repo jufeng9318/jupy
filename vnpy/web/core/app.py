@@ -53,6 +53,7 @@ def create_app(config: WebConfig | None = None) -> FastAPI:
         auth_router,
         backtest_router,
         lab_router,
+        promotion_router,
         settings_router,
         strategy_router,
         strategy_run_router,
@@ -84,6 +85,7 @@ def create_app(config: WebConfig | None = None) -> FastAPI:
     app.include_router(strategy_router.router)
     app.include_router(strategy_run_router.router)
     app.include_router(backtest_router.router)
+    app.include_router(promotion_router.router)
     app.include_router(lab_router.router)
     app.include_router(settings_router.router)
     app.include_router(ws_router.router)

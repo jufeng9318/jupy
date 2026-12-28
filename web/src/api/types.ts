@@ -342,6 +342,135 @@ export interface StrategyRunAlert {
   time: string
   level: string
   message: string
+  alert_id?: string
+  kind?: string
+  severity?: string
+  status?: string
+  acknowledged?: boolean
+}
+
+export interface StrategyRunMonitorAlert {
+  id: string
+  key?: string
+  kind: string
+  severity: string
+  status: string
+  message: string
+  evidence?: Record<string, any>
+  created_at: string
+  resolved_at?: string
+  resolved_reason?: string
+  acknowledged: boolean
+  ack_by?: string
+  ack_at?: string
+  run_id?: string
+}
+
+export interface StrategyRunOrigin {
+  backtest_run_id: string
+  source_hash: string
+  data_hash: string
+  linked_at: string
+  source_mismatch?: boolean
+  cloned_from?: string
+}
+
+export interface StrategyRunOverviewRun {
+  run_id: string
+  strategy_name: string
+  status: string
+  health: string
+  pending: string[]
+  active_alert_count: number
+  active_alerts: {
+    id: string
+    kind: string
+    severity: string
+    message: string
+    acknowledged: boolean
+  }[]
+  last_tick_at: string
+  last_bar_time: string
+  updated_at: string
+}
+
+export interface StrategyRunOverview {
+  generated_at: string
+  summary: {
+    total: number
+    status: Record<string, number>
+    health: Record<string, number>
+  }
+  pending: Record<string, number>
+  runs: StrategyRunOverviewRun[]
+}
+
+export interface PromotionSummary {
+  promotion_id: string
+  decision: string
+  target: string
+  created_at: string
+  override_used?: boolean
+  strategy_name?: string
+}
+
+export interface PromotionCheckItem {
+  id: string
+  category: string
+  title: string
+  status: 'pass' | 'warn' | 'fail' | string
+  message: string
+  evidence?: Record<string, any>
+}
+
+export interface PromotionEvaluation {
+  checked_at: string
+  inputs: {
+    strategy_name: string
+    backtest_run_id: string
+    candidate_run_id: string
+    target: string
+    gateway_name: string
+  }
+  thresholds: Record<string, number | null>
+  checks: PromotionCheckItem[]
+  ready: boolean
+  fail_count: number
+  warn_count: number
+  fingerprint: string
+}
+
+export interface PromotionRecord {
+  promotion_id: string
+  strategy_name: string
+  backtest_run_id: string
+  candidate_run_id: string
+  target: string
+  gateway_name?: string
+  decision: string
+  note: string
+  risk?: Record<string, any>
+  checks?: PromotionCheckItem[]
+  thresholds?: Record<string, number | null>
+  ready?: boolean
+  fingerprint?: string
+  override?: {
+    used: boolean
+    reason: string
+    by: string
+    waived_checks: string[]
+  }
+  created_at: string
+  operator: string
+  fail_count?: number
+  warn_count?: number
+  override_used?: boolean
+}
+
+export interface PromotionSettings {
+  min_total_return: number | null
+  min_sharpe_ratio: number | null
+  max_drawdown_percent: number | null
 }
 
 export interface StrategyRunRejection {
@@ -362,6 +491,11 @@ export interface StrategyRun {
   vt_symbols: string[]
   setting: Record<string, any>
   risk: StrategyRunRisk
+  origin?: StrategyRunOrigin | null
+  current_source_hash?: string
+  source_drift?: boolean
+  runtime_source_hash?: string
+  last_tick_at?: string
   status: string
   error: string
   created_at: string
@@ -382,12 +516,35 @@ export interface StrategyRun {
   trade_count: number
   active_order_count: number
   alert_count: number
+  active_alert_count?: number
   risk_rejection_count: number
   logs?: StrategyRunLog[]
   alerts?: StrategyRunAlert[]
+  active_alerts?: StrategyRunMonitorAlert[]
+  monitor_alerts?: Record<string, StrategyRunMonitorAlert>
   risk_rejections?: StrategyRunRejection[]
   orders?: Record<string, any>[]
   trades?: Record<string, any>[]
+  latest_promotion?: PromotionSummary | null
+}
+
+export interface StrategyRunFlattenOrder {
+  vt_symbol: string
+  direction: string
+  volume: number
+  price: number
+  vt_orderid: string
+}
+
+export interface StrategyRunFlattenResult {
+  ok: boolean
+  run: StrategyRun
+  submitted: StrategyRunFlattenOrder[]
+  unflattened: {
+    vt_symbol: string
+    volume: number
+    reason: string
+  }[]
 }
 
 export interface StrategyRunReconciliationMatch {

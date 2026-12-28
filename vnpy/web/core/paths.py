@@ -75,6 +75,22 @@ def get_user_strategy_run_path(user_id: str) -> Path:
     return path
 
 
+def get_user_promotion_path(user_id: str) -> Path:
+    """
+    Return the promotion record directory of a specific user.
+    """
+    path: Path = get_user_root(user_id).joinpath("strategy_promotions")
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def get_user_promotion_setting_path(user_id: str) -> Path:
+    """
+    Return the promotion threshold setting file of a specific user.
+    """
+    return get_user_root(user_id).joinpath("promotion_setting.json")
+
+
 def get_user_ai_path(user_id: str) -> Path:
     """
     Return the ai session directory of a specific user.

@@ -9,6 +9,7 @@ a strategy level ledger and enforcing basic order level risk controls.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import re
 import threading
@@ -26,7 +27,7 @@ from vnpy.alpha.lab import AlphaLab
 from vnpy.alpha.strategy.template import AlphaStrategy
 from vnpy.event import Event
 from vnpy.strategy_manager.engine import aggregate_signals
-from vnpy.trader.constant import Direction, Exchange, Interval, OrderType, Status
+from vnpy.trader.constant import Direction, Exchange, Interval, Offset, OrderType, Status
 from vnpy.trader.event import EVENT_ORDER, EVENT_TICK, EVENT_TRADE
 from vnpy.trader.locale import _
 from vnpy.trader.object import (
@@ -43,6 +44,7 @@ from ..bridge.payloads import to_payload
 from ..core.paths import (
     get_user_lab_path,
     get_user_strategy_run_path,
+    list_users,
     sanitize_lab_name,
 )
 from ..security.ast_guard import assert_safe
@@ -83,6 +85,63 @@ def _now_iso() -> str:
     Return the current local time in iso format.
     """
     return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _hash_source(source: str) -> str:
+    """
+    Compute the source hash matching the backtest record format.
+    """
+    return hashlib.sha1(source.encode("utf-8")).hexdigest()
+
+
+def _seconds_since(timestamp: str) -> float:
+    """
+    Return the elapsed seconds since an iso timestamp.
+    """
+    if not timestamp:
+        return 0.0
+
+    try:
+        value: datetime = datetime.fromisoformat(timestamp)
+    except ValueError:
+        return 0.0
+
+    return max(0.0, time.time() - value.timestamp())
+
+
+def _resolve_record_monitor_alerts(data: dict[str, Any], now: str, reason: str) -> None:
+    """
+    Resolve the active monitor alerts of a persisted record.
+    """
+    raw_monitor: Any = data.get("monitor_alerts")
+    if not isinstance(raw_monitor, dict):
+        return
+
+    raw_alerts: Any = data.get("alerts")
+    alerts: list[Any] = list(raw_alerts) if isinstance(raw_alerts, list) else []
+
+    for alert in raw_monitor.values():
+        if not isinstance(alert, dict) or alert.get("status") != "active":
+            continue
+
+        alert["status"] = "resolved"
+        alert["resolved_at"] = now
+        alert["resolved_reason"] = reason
+        alerts.append({
+            "time": now,
+            "level": str(alert.get("severity") or "warning"),
+            "message": _("告警解除：{}（{}）").format(
+                alert.get("message", ""), reason
+            ),
+            "alert_id": str(alert.get("id") or ""),
+            "kind": str(alert.get("kind") or ""),
+            "severity": str(alert.get("severity") or "warning"),
+            "status": "resolved",
+            "acknowledged": bool(alert.get("acknowledged", False)),
+        })
+
+    data["monitor_alerts"] = raw_monitor
+    data["alerts"] = alerts[-MAX_ALERT_COUNT:]
 
 
 def _write_json(path: Path, data: dict[str, Any]) -> None:
@@ -220,6 +279,7 @@ def recover_interrupted_runs(data_root: Path) -> int:
         data["error"] = INTERRUPTED_MESSAGE
         data["updated_at"] = now
         data["stopped_at"] = data.get("stopped_at") or now
+        _resolve_record_monitor_alerts(data, now, _("服务重启导致策略运行中断"))
 
         raw_alerts: Any = data.get("alerts")
         alerts: list[Any] = list(raw_alerts) if isinstance(raw_alerts, list) else []
@@ -277,6 +337,26 @@ class StrategyRun:
 
         self.bars_processed: int = int(record.get("bars_processed", 0) or 0)
         self.last_bar_time: str = str(record.get("last_bar_time") or "")
+        self.last_tick_at: str = str(record.get("last_tick_at") or "")
+        self.runtime_source_hash: str = str(record.get("runtime_source_hash") or "")
+        raw_origin: Any = record.get("origin")
+        self.origin: dict[str, Any] | None = (
+            dict(raw_origin) if isinstance(raw_origin, dict) else None
+        )
+
+        raw_active_since: Any = record.get("order_active_since")
+        self.order_active_since: dict[str, str] = {}
+        if isinstance(raw_active_since, dict):
+            for key, value in raw_active_since.items():
+                self.order_active_since[str(key)] = str(value)
+
+        raw_monitor_alerts: Any = record.get("monitor_alerts")
+        self.monitor_alerts: dict[str, dict[str, Any]] = {}
+        if isinstance(raw_monitor_alerts, dict):
+            for key, value in raw_monitor_alerts.items():
+                if isinstance(value, dict):
+                    self.monitor_alerts[str(key)] = dict(value)
+
         self.datetime: datetime | None = None
         self.bucket: datetime | None = None
         self.current_bars: dict[str, BarData] = {}
@@ -347,6 +427,13 @@ class StrategyRun:
             "vt_symbols": list(self.vt_symbols),
             "setting": dict(self.setting),
             "risk": self.risk.to_dict(),
+            "origin": copy.deepcopy(self.origin) if self.origin else None,
+            "runtime_source_hash": self.runtime_source_hash,
+            "last_tick_at": self.last_tick_at,
+            "order_active_since": dict(self.order_active_since),
+            "monitor_alerts": {
+                key: dict(value) for key, value in self.monitor_alerts.items()
+            },
             "status": self.status,
             "error": self.error,
             "created_at": self.created_at,
@@ -409,6 +496,19 @@ class StrategyRun:
             if self.orders.get(vt_orderid, {}).get("status") in ACTIVE_ORDER_STATUS_VALUES
         )
 
+        current_source_hash: str = self._current_source_hash_locked()
+        baseline_hash: str = self._source_baseline_hash_locked()
+        source_drift: bool = bool(
+            baseline_hash
+            and current_source_hash
+            and current_source_hash != baseline_hash
+        )
+        active_alerts: list[dict[str, Any]] = [
+            dict(item, run_id=self.run_id)
+            for item in self.monitor_alerts.values()
+            if item.get("status") == "active"
+        ]
+
         snapshot: dict[str, Any] = {
             "run_id": self.run_id,
             "user_id": self.user_id,
@@ -420,6 +520,11 @@ class StrategyRun:
             "vt_symbols": list(self.vt_symbols),
             "setting": dict(self.setting),
             "risk": self.risk.to_dict(),
+            "origin": copy.deepcopy(self.origin) if self.origin else None,
+            "current_source_hash": current_source_hash,
+            "source_drift": source_drift,
+            "runtime_source_hash": self.runtime_source_hash,
+            "last_tick_at": self.last_tick_at,
             "status": self.status,
             "error": self.error,
             "created_at": self.created_at,
@@ -442,17 +547,251 @@ class StrategyRun:
             "trade_count": len(self.trades),
             "active_order_count": active_count,
             "alert_count": len(self.alerts),
+            "active_alert_count": len(active_alerts),
             "risk_rejection_count": len(self.risk_rejections),
         }
 
         if detail:
             snapshot["logs"] = list(self.logs[-200:])
             snapshot["alerts"] = list(self.alerts[-100:])
+            snapshot["active_alerts"] = active_alerts
+            snapshot["monitor_alerts"] = {
+                key: dict(value, run_id=self.run_id)
+                for key, value in self.monitor_alerts.items()
+            }
             snapshot["risk_rejections"] = list(self.risk_rejections[-100:])
             snapshot["orders"] = list(self.orders.values())[-100:]
             snapshot["trades"] = list(self.trades[-100:])
 
         return snapshot
+
+    def _source_baseline_hash_locked(self) -> str:
+        """
+        Return the baseline source hash used for drift detection.
+        """
+        if self.origin:
+            baseline: str = str(self.origin.get("source_hash") or "")
+            if baseline:
+                return baseline
+
+        return self.runtime_source_hash
+
+    def _current_source_hash_locked(self) -> str:
+        """
+        Compute the current hash of the strategy source file.
+        """
+        if not self.strategy_name:
+            return ""
+
+        try:
+            engine = self.runtime.get_strategy_engine(self.user_id)
+            source: str = engine.read_source(self.strategy_name)
+        except Exception:
+            return ""
+
+        return _hash_source(source)
+
+    def _append_alert_history_locked(
+        self,
+        alert: dict[str, Any],
+        message: str,
+        status: str | None = None
+    ) -> None:
+        """
+        Append a monitor alert event to the alert history.
+        """
+        self.alerts.append({
+            "time": _now_iso(),
+            "level": str(alert.get("severity") or "warning"),
+            "message": str(message),
+            "alert_id": str(alert.get("id") or ""),
+            "kind": str(alert.get("kind") or ""),
+            "severity": str(alert.get("severity") or "warning"),
+            "status": str(status or alert.get("status") or "active"),
+            "acknowledged": bool(alert.get("acknowledged", False)),
+        })
+
+        if len(self.alerts) > MAX_ALERT_COUNT:
+            self.alerts = self.alerts[-MAX_ALERT_COUNT:]
+
+    def open_monitor_alert_locked(
+        self,
+        kind: str,
+        key: str,
+        message: str,
+        evidence: dict[str, Any] | None = None,
+        severity: str = "warning"
+    ) -> dict[str, Any] | None:
+        """
+        Open a monitor alert unless the same condition is already active.
+        """
+        existing: dict[str, Any] | None = self.monitor_alerts.get(key)
+        if existing is not None and existing.get("status") == "active":
+            return None
+
+        alert: dict[str, Any] = {
+            "id": f"al_{uuid.uuid4().hex[:10]}",
+            "kind": kind,
+            "key": key,
+            "severity": severity,
+            "status": "active",
+            "message": str(message),
+            "evidence": dict(evidence or {}),
+            "created_at": _now_iso(),
+            "resolved_at": "",
+            "resolved_reason": "",
+            "acknowledged": False,
+            "ack_by": "",
+            "ack_at": "",
+        }
+        self.monitor_alerts[key] = alert
+        self._append_alert_history_locked(alert, alert["message"])
+        self.service.broadcast_alert(self.user_id, alert, self.run_id)
+        return alert
+
+    def resolve_monitor_alert_locked(
+        self,
+        key: str,
+        reason: str = ""
+    ) -> dict[str, Any] | None:
+        """
+        Resolve an active monitor alert.
+        """
+        alert: dict[str, Any] | None = self.monitor_alerts.get(key)
+        if alert is None or alert.get("status") != "active":
+            return None
+
+        alert["status"] = "resolved"
+        alert["resolved_at"] = _now_iso()
+        alert["resolved_reason"] = str(reason)
+        message: str = _("告警解除：{}").format(alert.get("message", ""))
+        if reason:
+            message = _("{}（{}）").format(message, reason)
+        self._append_alert_history_locked(alert, message, "resolved")
+        self.service.broadcast_alert(self.user_id, alert, self.run_id)
+        return alert
+
+    def resolve_all_monitor_alerts_locked(self, reason: str) -> int:
+        """
+        Resolve every active monitor alert of this run.
+        """
+        count: int = 0
+
+        for key in sorted(list(self.monitor_alerts.keys())):
+            if self.resolve_monitor_alert_locked(key, reason) is not None:
+                count += 1
+
+        return count
+
+    def ack_monitor_alert_locked(
+        self,
+        alert_id: str,
+        user_id: str
+    ) -> dict[str, Any]:
+        """
+        Acknowledge an active monitor alert.
+        """
+        for alert in self.monitor_alerts.values():
+            if str(alert.get("id") or "") != alert_id:
+                continue
+
+            if alert.get("status") != "active":
+                raise ValueError(_("告警已解除，无法确认"))
+
+            if not alert.get("acknowledged"):
+                alert["acknowledged"] = True
+                alert["ack_by"] = user_id
+                alert["ack_at"] = _now_iso()
+                self._append_alert_history_locked(alert, _("告警已确认"), "active")
+                self.service.broadcast_alert(self.user_id, alert, self.run_id)
+
+            return dict(alert, run_id=self.run_id)
+
+        raise LookupError(_("找不到该告警"))
+
+    def _paper_net_positions_locked(self) -> dict[str, float]:
+        """
+        Return the net paper positions keyed by vt_symbol.
+        """
+        gateway: PaperGateway | None = self._paper_gateway_locked()
+        result: dict[str, float] = {}
+
+        if gateway is None:
+            return result
+
+        for item in gateway.get_state().get("positions", []):
+            vt_symbol: str = str(item.get("vt_symbol", ""))
+            direction: str = str(item.get("direction", ""))
+            volume: float = float(item.get("volume", 0) or 0)
+            if not vt_symbol or volume <= 1e-9:
+                continue
+
+            signed: float = volume if direction == Direction.LONG.value else -volume
+            result[vt_symbol] = result.get(vt_symbol, 0.0) + signed
+
+        return result
+
+    def _restart_residuals_locked(self) -> list[dict[str, Any]]:
+        """
+        Return the residual strategy and paper positions before a restart.
+        """
+        symbols: list[str] = list(self.vt_symbols)
+        for vt_symbol, volume in self.net_positions.items():
+            if abs(volume) > 1e-9 and vt_symbol not in symbols:
+                symbols.append(vt_symbol)
+
+        paper_net: dict[str, float] = self._paper_net_positions_locked()
+        rows: list[dict[str, Any]] = []
+
+        for vt_symbol in symbols:
+            strategy_volume: float = round(self.net_positions.get(vt_symbol, 0.0), 4)
+            paper_volume: float = round(paper_net.get(vt_symbol, 0.0), 4)
+
+            if abs(strategy_volume) > 1e-9 or abs(paper_volume) > 1e-9:
+                rows.append({
+                    "vt_symbol": vt_symbol,
+                    "strategy_volume": strategy_volume,
+                    "paper_volume": paper_volume,
+                })
+
+        return rows
+
+    def _restart_needs_confirm_locked(self) -> list[dict[str, Any]]:
+        """
+        Check whether starting the run wipes residual positions.
+        """
+        previously_started: bool = bool(self.started_at) or self.status in (
+            "stopped",
+            "risk_stopped",
+            "error",
+            "interrupted",
+        )
+
+        if not previously_started:
+            return []
+
+        return self._restart_residuals_locked()
+
+    def _flatten_reference_locked(self) -> str:
+        """
+        Return the order reference used by flatten orders of this run.
+        """
+        return f"strategy_flatten:{self.run_id}"
+
+    def _set_order_active_locked(self, vt_orderid: str, active: bool) -> None:
+        """
+        Track how long an order stays active and resolve its alert when done.
+        """
+        if active:
+            if vt_orderid not in self.order_active_since:
+                self.order_active_since[vt_orderid] = _now_iso()
+            return
+
+        self.order_active_since.pop(vt_orderid, None)
+        self.resolve_monitor_alert_locked(
+            f"stale_order:{vt_orderid}",
+            _("委托已结束")
+        )
 
     def reconciliation_locked(self) -> dict[str, Any]:
         """
@@ -536,7 +875,7 @@ class StrategyRun:
     # Lifecycle
     # ------------------------------------------------------------------
 
-    def start_locked(self) -> dict[str, Any]:
+    def start_locked(self, confirm_restart: bool = False) -> dict[str, Any]:
         """
         Start or restart the strategy run from a fresh trading state.
         """
@@ -550,6 +889,24 @@ class StrategyRun:
             raise ValueError(_("模拟盘尚未连接，请先在交易页连接模拟盘"))
         if self.runtime.trading_halted:
             raise ValueError(_("已触发紧急停止，无法启动策略"))
+
+        residuals: list[dict[str, Any]] = self._restart_needs_confirm_locked()
+        if residuals and not confirm_restart:
+            detail: str = "；".join(
+                _("{} 策略持仓{} 模拟盘持仓{}").format(
+                    row["vt_symbol"],
+                    row["strategy_volume"],
+                    row["paper_volume"]
+                )
+                for row in residuals
+            )
+            raise ValueError(
+                _("实例存在残留持仓，重启将清空策略级状态，请确认后重试：{}").format(
+                    detail
+                )
+            )
+
+        confirmed_restart: bool = bool(residuals and confirm_restart)
 
         engine = self.runtime.get_strategy_engine(self.user_id)
         source: str = engine.read_source(self.strategy_name)
@@ -568,6 +925,7 @@ class StrategyRun:
                 self.interval,
             )
 
+        source_hash: str = _hash_source(source)
         self._reset_runtime_state_locked()
         now: str = _now_iso()
         self.status = "running"
@@ -576,8 +934,12 @@ class StrategyRun:
         self.stopped_at = ""
         self.updated_at = now
         self.signal_index = signal_index
+        self.runtime_source_hash = source_hash
         self._add_log_locked(_("策略启动"))
         self._add_alert_locked("info", _("策略已启动，使用模拟盘PAPER"))
+
+        if confirmed_restart:
+            self._add_log_locked(_("已确认重启（存在残留持仓）"))
 
         try:
             strategy: AlphaStrategy = strategy_class(
@@ -591,6 +953,18 @@ class StrategyRun:
         except Exception as e:
             self._fail_locked(_("策略初始化异常：{}").format(e))
             return self.snapshot_locked(detail=True)
+
+        baseline_hash: str = self._source_baseline_hash_locked()
+        if baseline_hash and source_hash and baseline_hash != source_hash:
+            self.open_monitor_alert_locked(
+                "source_drift",
+                "source_drift",
+                _("策略源码与基准回测不一致"),
+                {
+                    "current_hash": source_hash,
+                    "baseline_hash": baseline_hash,
+                },
+            )
 
         self.persist_locked()
         self.broadcast_locked()
@@ -613,6 +987,7 @@ class StrategyRun:
         message: str = reason or _("策略已暂停")
         self._add_log_locked(message)
         self._add_alert_locked(level, message)
+        self.resolve_monitor_alert_locked("stale_feed", _("策略已暂停"))
         self.persist_locked()
         self.broadcast_locked()
         return self.snapshot_locked(detail=True)
@@ -659,6 +1034,7 @@ class StrategyRun:
         self.current_bars = {}
         self._cancel_active_orders_locked()
         self.strategy = None
+        self.resolve_all_monitor_alerts_locked(_("策略已停止"))
 
         self._add_log_locked(_("策略已停止"))
         self._add_alert_locked("info", _("策略已停止"))
@@ -682,6 +1058,7 @@ class StrategyRun:
         self.current_bars = {}
         self._cancel_active_orders_locked()
         self.strategy = None
+        self.resolve_all_monitor_alerts_locked(_("策略运行中断"))
         self._add_log_locked(INTERRUPTED_MESSAGE)
         self._add_alert_locked("error", INTERRUPTED_MESSAGE)
         self.persist_locked()
@@ -706,6 +1083,10 @@ class StrategyRun:
         self.realized_by_date = {}
         self.fees_by_date = {}
         self.current_date = ""
+        self.last_tick_at = ""
+        self.runtime_source_hash = ""
+        self.order_active_since = {}
+        self.monitor_alerts = {}
         self.logs = []
         self.alerts = []
         self.risk_rejections = []
@@ -728,6 +1109,7 @@ class StrategyRun:
         self.current_bars = {}
         self._cancel_active_orders_locked()
         self.strategy = None
+        self.resolve_all_monitor_alerts_locked(_("策略异常停止"))
         self._add_log_locked(_("策略异常：{}").format(message))
         self._add_alert_locked("error", _("策略异常停止：{}").format(message))
         self.persist_locked()
@@ -767,6 +1149,12 @@ class StrategyRun:
             dt: datetime = _naive_datetime(tick.datetime)
             self.current_date = dt.date().isoformat()
             self.latest_prices[vt_symbol] = price
+            self.last_tick_at = _now_iso()
+
+            if self.resolve_monitor_alert_locked("stale_feed", _("收到新行情")) is not None:
+                self.updated_at = _now_iso()
+                self.persist_locked()
+                self.broadcast_locked()
 
             if self.status == "paused":
                 return
@@ -826,14 +1214,18 @@ class StrategyRun:
             if order.gateway_name != PAPER_GATEWAY_NAME:
                 return
             if order.vt_orderid not in self.own_orderids:
-                return
+                if order.reference != self._flatten_reference_locked():
+                    return
+                self.own_orderids.add(order.vt_orderid)
 
             self.orders[order.vt_orderid] = to_payload(order)
 
             if order.is_active():
                 self.active_orderids.add(order.vt_orderid)
+                self._set_order_active_locked(order.vt_orderid, True)
             else:
                 self.active_orderids.discard(order.vt_orderid)
+                self._set_order_active_locked(order.vt_orderid, False)
 
             strategy: AlphaStrategy | None = self.strategy
             if strategy is not None and self.status in ACTIVE_RUN_STATUSES:
@@ -857,7 +1249,18 @@ class StrategyRun:
             if trade.gateway_name != PAPER_GATEWAY_NAME:
                 return
             if trade.vt_orderid not in self.own_orderids:
-                return
+                gateway: PaperGateway | None = self._paper_gateway_locked()
+                gateway_order: OrderData | None = (
+                    gateway.orders.get(trade.vt_orderid)
+                    if gateway is not None
+                    else None
+                )
+                if (
+                    gateway_order is None
+                    or gateway_order.reference != self._flatten_reference_locked()
+                ):
+                    return
+                self.own_orderids.add(trade.vt_orderid)
 
             payload: dict[str, Any] = to_payload(trade)
             trade_id: str = str(payload.get("vt_tradeid", ""))
@@ -1292,6 +1695,7 @@ class StrategyRun:
 
         self.own_orderids.add(vt_orderid)
         self.active_orderids.add(vt_orderid)
+        self._set_order_active_locked(vt_orderid, True)
         self.order_timestamps.append(time.monotonic())
 
         gateway_order: OrderData | None = gateway.orders.get(vt_orderid)
@@ -1299,6 +1703,7 @@ class StrategyRun:
             self.orders[vt_orderid] = to_payload(gateway_order)
             if not gateway_order.is_active():
                 self.active_orderids.discard(vt_orderid)
+                self._set_order_active_locked(vt_orderid, False)
 
         self._add_log_locked(
             _("策略委托：{} {} {} {}@{}").format(
@@ -1417,6 +1822,7 @@ class StrategyRun:
             self.orders[vt_orderid] = to_payload(order)
             if not order.is_active():
                 self.active_orderids.discard(vt_orderid)
+                self._set_order_active_locked(vt_orderid, False)
 
     # ------------------------------------------------------------------
     # Risk controls
@@ -1470,6 +1876,7 @@ class StrategyRun:
         self._add_alert_locked("error", _("风控停机：{}").format(message))
         self._cancel_active_orders_locked()
         self.strategy = None
+        self.resolve_all_monitor_alerts_locked(_("策略风控停机"))
         self.persist_locked()
         self.broadcast_locked()
 
@@ -1648,9 +2055,48 @@ class StrategyRunService:
 
         hub.broadcast_to_user(user_id, message)
 
+    def broadcast_alert(
+        self,
+        user_id: str,
+        alert: dict[str, Any],
+        run_id: str
+    ) -> None:
+        """
+        Deliver a monitor alert to the websocket subscribers of the owner.
+        """
+        data: dict[str, Any] = dict(alert)
+        data["run_id"] = run_id
+        message: dict[str, Any] = {
+            "type": "strategy_run_alert",
+            "data": data,
+        }
+        hub = self.runtime.hub
+        loop = self.runtime.loop
+
+        if loop is not None and loop.is_running():
+            try:
+                loop.call_soon_threadsafe(
+                    hub.broadcast_to_user, user_id, message
+                )
+                return
+            except RuntimeError:
+                pass
+
+        hub.broadcast_to_user(user_id, message)
+
     def create_run(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """
         Validate the configuration and create a new non active run.
+        """
+        return self._create_run_with_origin(user_id, payload)
+
+    def _normalize_run_config(
+        self,
+        user_id: str,
+        payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """
+        Validate a run configuration and return the normalized config.
         """
         strategy_name: str = str(payload.get("strategy_name", "")).strip()
         if not strategy_name:
@@ -1698,12 +2144,8 @@ class StrategyRunService:
             load_signal_index(user_id, lab_name, signal_name, interval)
 
         risk: RiskLimits = RiskLimits.from_dict(dict(payload.get("risk") or {}))
-        now: str = _now_iso()
-        run_id: str = self._new_run_id()
 
-        record: dict[str, Any] = {
-            "run_id": run_id,
-            "user_id": user_id,
+        return {
             "strategy_name": strategy_name,
             "class_name": strategy_class.__name__,
             "interval": interval,
@@ -1712,6 +2154,34 @@ class StrategyRunService:
             "vt_symbols": vt_symbols,
             "setting": merged_setting,
             "risk": risk.to_dict(),
+        }
+
+    def _create_run_with_origin(
+        self,
+        user_id: str,
+        payload: dict[str, Any],
+        origin: dict[str, Any] | None = None,
+        extra_log: str = ""
+    ) -> dict[str, Any]:
+        """
+        Create a new non active run with optional provenance metadata.
+        """
+        config: dict[str, Any] = self._normalize_run_config(user_id, payload)
+        now: str = _now_iso()
+        run_id: str = self._new_run_id()
+
+        record: dict[str, Any] = {
+            "run_id": run_id,
+            "user_id": user_id,
+            "strategy_name": config["strategy_name"],
+            "class_name": config["class_name"],
+            "interval": config["interval"],
+            "lab_name": config["lab_name"],
+            "signal_name": config["signal_name"],
+            "vt_symbols": config["vt_symbols"],
+            "setting": config["setting"],
+            "risk": config["risk"],
+            "origin": copy.deepcopy(origin) if origin else None,
             "status": "created",
             "error": "",
             "created_at": now,
@@ -1721,6 +2191,8 @@ class StrategyRunService:
         }
 
         run: StrategyRun = StrategyRun(self, record)
+        if extra_log:
+            run._add_log_locked(extra_log)
 
         with self.lock:
             if self.closed:
@@ -1733,6 +2205,521 @@ class StrategyRunService:
             run.persist_locked()
             run.broadcast_locked()
             return run.snapshot_locked(detail=True)
+
+    def create_run_from_backtest(
+        self,
+        user_id: str,
+        payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """
+        Create a strategy run from a successful backtest record.
+        """
+        backtest_run_id: str = str(payload.get("backtest_run_id", "")).strip()
+        if not backtest_run_id:
+            raise ValueError(_("请选择回测记录"))
+
+        ignore_mismatch: bool = bool(payload.get("ignore_source_mismatch", False))
+        engine = self.runtime.get_strategy_engine(user_id)
+        meta: dict[str, Any] | None = engine.recorder.load_run(backtest_run_id)
+
+        if meta is None:
+            raise LookupError(_("找不到该回测记录"))
+
+        status: str = str(meta.get("status") or "")
+        if status != "success":
+            raise ValueError(
+                _("回测记录状态为{}，只有成功完成的回测才能创建策略运行").format(
+                    status or _("未知")
+                )
+            )
+
+        interval: str = str(meta.get("interval") or "").strip().lower()
+        if interval not in INTERVAL_MINUTES:
+            raise ValueError(
+                _("策略运行仅支持1m、5m、15m、1h周期，日线回测不能直接创建策略运行")
+            )
+
+        strategy_name: str = str(meta.get("strategy_name") or "").strip()
+        if not strategy_name:
+            raise ValueError(_("回测记录缺少策略名称"))
+
+        try:
+            source: str = engine.read_source(strategy_name)
+        except Exception as e:
+            raise ValueError(
+                _("读取策略{}源码失败：{}").format(strategy_name, e)
+            ) from e
+
+        current_hash: str = _hash_source(source)
+        record_hash: str = str(meta.get("source_hash") or "")
+        if record_hash and current_hash != record_hash and not ignore_mismatch:
+            raise ValueError(
+                _(
+                    "当前策略源码与回测记录不一致（当前{}，记录{}），"
+                    "请重新回测或显式覆盖源码不一致"
+                ).format(current_hash, record_hash)
+            )
+
+        lab_name: str = sanitize_lab_name(str(meta.get("lab_name") or "default"))
+        raw_symbols: Any = meta.get("vt_symbols") or []
+        vt_symbols: list[str] = [str(item) for item in raw_symbols]
+        if not vt_symbols:
+            raise ValueError(_("回测记录缺少合约配置"))
+
+        from .backtest_service import validate_contract_settings
+
+        lab_path = get_user_lab_path(user_id, lab_name)
+        validate_contract_settings(str(lab_path), vt_symbols)
+
+        setting: dict[str, Any] = dict(meta.get("setting") or {})
+        override_setting: Any = payload.get("setting")
+        if override_setting is not None:
+            if not isinstance(override_setting, dict):
+                raise ValueError(_("策略参数必须是对象"))
+            setting.update(override_setting)
+
+        request_payload: dict[str, Any] = {
+            "strategy_name": strategy_name,
+            "vt_symbols": vt_symbols,
+            "interval": interval,
+            "lab_name": lab_name,
+            "signal_name": str(meta.get("signal_name") or ""),
+            "setting": setting,
+            "risk": payload.get("risk") or {},
+        }
+        origin: dict[str, Any] = {
+            "backtest_run_id": backtest_run_id,
+            "source_hash": record_hash or current_hash,
+            "data_hash": str(meta.get("data_hash") or ""),
+            "linked_at": _now_iso(),
+            "source_mismatch": bool(record_hash and current_hash != record_hash),
+            "cloned_from": "",
+        }
+        return self._create_run_with_origin(
+            user_id, request_payload, origin=origin
+        )
+
+    def list_runs_by_backtest(
+        self,
+        user_id: str,
+        backtest_run_id: str
+    ) -> list[dict[str, Any]]:
+        """
+        Return the runs created from a backtest record.
+        """
+        with self.lock:
+            self._ensure_user_loaded_locked(user_id)
+            runs: list[StrategyRun] = [
+                run
+                for run in self.runs.values()
+                if run.user_id == user_id and not run.deleted
+            ]
+
+        result: list[dict[str, Any]] = []
+
+        for run in runs:
+            with run.lock:
+                if not run.origin:
+                    continue
+                if str(run.origin.get("backtest_run_id") or "") != backtest_run_id:
+                    continue
+                result.append({
+                    "run_id": run.run_id,
+                    "strategy_name": run.strategy_name,
+                    "status": run.status,
+                    "created_at": run.created_at,
+                    "updated_at": run.updated_at,
+                })
+
+        result.sort(key=lambda item: str(item.get("created_at", "")), reverse=True)
+        return result
+
+    def update_run_config(
+        self,
+        user_id: str,
+        run_id: str,
+        payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """
+        Update the configuration of a created run.
+        """
+        run: StrategyRun = self._get_owned_run(user_id, run_id)
+
+        with run.lock:
+            if run.status != "created":
+                raise ValueError(_("仅创建态的策略运行实例可以编辑配置"))
+
+            merged_payload: dict[str, Any] = {
+                "strategy_name": run.strategy_name,
+                "vt_symbols": (
+                    payload["vt_symbols"]
+                    if payload.get("vt_symbols") is not None
+                    else run.vt_symbols
+                ),
+                "interval": (
+                    payload["interval"]
+                    if payload.get("interval") is not None
+                    else run.interval
+                ),
+                "lab_name": (
+                    payload["lab_name"]
+                    if payload.get("lab_name") is not None
+                    else run.lab_name
+                ),
+                "signal_name": (
+                    payload["signal_name"]
+                    if payload.get("signal_name") is not None
+                    else run.signal_name
+                ),
+                "setting": (
+                    payload["setting"]
+                    if payload.get("setting") is not None
+                    else run.setting
+                ),
+                "risk": (
+                    payload["risk"]
+                    if payload.get("risk") is not None
+                    else run.risk.to_dict()
+                ),
+            }
+            config: dict[str, Any] = self._normalize_run_config(user_id, merged_payload)
+
+            run.class_name = config["class_name"]
+            run.interval = config["interval"]
+            run.lab_name = config["lab_name"]
+            run.signal_name = config["signal_name"]
+            run.vt_symbols = config["vt_symbols"]
+            run.setting = config["setting"]
+            run.risk = RiskLimits.from_dict(config["risk"])
+            run._add_log_locked(_("配置已更新"))
+            run.updated_at = _now_iso()
+            run.persist_locked()
+            run.broadcast_locked()
+            return run.snapshot_locked(detail=True)
+
+    def clone_run(
+        self,
+        user_id: str,
+        run_id: str,
+        payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """
+        Create a new created run by copying the configuration of a run.
+        """
+        source_run: StrategyRun = self._get_owned_run(user_id, run_id)
+
+        with source_run.lock:
+            base: dict[str, Any] = {
+                "strategy_name": source_run.strategy_name,
+                "vt_symbols": list(source_run.vt_symbols),
+                "interval": source_run.interval,
+                "lab_name": source_run.lab_name,
+                "signal_name": source_run.signal_name,
+                "setting": dict(source_run.setting),
+                "risk": source_run.risk.to_dict(),
+                "origin": copy.deepcopy(source_run.origin),
+            }
+
+        for key in ("vt_symbols", "interval", "lab_name", "signal_name", "setting", "risk"):
+            if key in payload and payload[key] is not None:
+                base[key] = payload[key]
+
+        raw_origin: Any = base.pop("origin")
+        if isinstance(raw_origin, dict):
+            origin: dict[str, Any] = dict(raw_origin)
+        else:
+            origin = {
+                "backtest_run_id": "",
+                "source_hash": "",
+                "data_hash": "",
+                "linked_at": _now_iso(),
+                "source_mismatch": False,
+                "cloned_from": "",
+            }
+
+        origin["cloned_from"] = source_run.run_id
+
+        return self._create_run_with_origin(
+            user_id,
+            base,
+            origin=origin,
+            extra_log=_("由策略运行实例{}复制创建").format(source_run.run_id),
+        )
+
+    def stop_with_flatten(
+        self,
+        user_id: str,
+        run_id: str
+    ) -> dict[str, Any]:
+        """
+        Stop a paper run and flatten its attributed positions.
+        """
+        from .trading_audit import record_event
+
+        run: StrategyRun = self._get_owned_run(user_id, run_id)
+
+        with run.lock:
+            if run.status == "created":
+                message: str = _("创建态的实例尚未启动，无需收尾平仓")
+                record_event(
+                    user_id,
+                    "strategy_run_flatten",
+                    success=False,
+                    gateway_name=PAPER_GATEWAY_NAME,
+                    detail={"run_id": run.run_id, "submitted": [], "unflattened": []},
+                    error=message,
+                )
+                raise ValueError(message)
+
+            if self.runtime.trading_halted:
+                message = _("已触发紧急停止，无法执行收尾平仓")
+                record_event(
+                    user_id,
+                    "strategy_run_flatten",
+                    success=False,
+                    gateway_name=PAPER_GATEWAY_NAME,
+                    detail={"run_id": run.run_id, "submitted": [], "unflattened": []},
+                    error=message,
+                )
+                raise ValueError(message)
+
+            gateway: PaperGateway | None = run._paper_gateway_locked()
+            if gateway is None or not gateway.connected:
+                message = _("模拟盘尚未连接，无法执行收尾平仓")
+                record_event(
+                    user_id,
+                    "strategy_run_flatten",
+                    success=False,
+                    gateway_name=PAPER_GATEWAY_NAME,
+                    detail={"run_id": run.run_id, "submitted": [], "unflattened": []},
+                    error=message,
+                )
+                raise ValueError(message)
+
+            if run.status in ACTIVE_RUN_STATUSES:
+                now: str = _now_iso()
+                run.status = "stopped"
+                run.error = ""
+                run.stopped_at = now
+                run.updated_at = now
+                run.bucket = None
+                run.current_bars = {}
+                run._cancel_active_orders_locked()
+                run.strategy = None
+                run.resolve_all_monitor_alerts_locked(_("策略已停止"))
+                run._add_log_locked(_("策略已停止"))
+                run._add_alert_locked("info", _("策略已停止"))
+            else:
+                run._cancel_active_orders_locked()
+
+            positions: dict[str, float] = {
+                vt_symbol: float(volume)
+                for vt_symbol, volume in run.net_positions.items()
+                if abs(float(volume)) > 1e-9
+            }
+            submitted: list[dict[str, Any]] = []
+            unflattened: list[dict[str, Any]] = []
+
+            for vt_symbol in sorted(positions):
+                net_volume: float = positions[vt_symbol]
+                volume: float = abs(net_volume)
+                tick: Any = gateway.ticks.get(vt_symbol)
+                price: float = float(getattr(tick, "last_price", 0) or 0) if tick is not None else 0.0
+
+                if price <= 0:
+                    unflattened.append({
+                        "vt_symbol": vt_symbol,
+                        "volume": round(volume, 4),
+                        "reason": _("模拟盘没有最新行情"),
+                    })
+                    continue
+
+                try:
+                    symbol, exchange = extract_vt_symbol(vt_symbol)
+                except ValueError as e:
+                    unflattened.append({
+                        "vt_symbol": vt_symbol,
+                        "volume": round(volume, 4),
+                        "reason": str(e),
+                    })
+                    continue
+
+                contract = gateway.contracts.get(vt_symbol)
+                if contract is not None and contract.pricetick > 0:
+                    price = round_to(price, contract.pricetick)
+
+                direction: Direction = Direction.SHORT if net_volume > 0 else Direction.LONG
+                request: OrderRequest = OrderRequest(
+                    symbol=symbol,
+                    exchange=exchange,
+                    direction=direction,
+                    type=OrderType.LIMIT,
+                    volume=volume,
+                    price=price,
+                    offset=Offset.CLOSE,
+                    reference=run._flatten_reference_locked(),
+                )
+
+                try:
+                    vt_orderid: str = self.runtime.main_engine.send_order(
+                        request, PAPER_GATEWAY_NAME
+                    )
+                except Exception as e:
+                    unflattened.append({
+                        "vt_symbol": vt_symbol,
+                        "volume": round(volume, 4),
+                        "reason": str(e),
+                    })
+                    continue
+
+                run.own_orderids.add(vt_orderid)
+                run.active_orderids.add(vt_orderid)
+                run._set_order_active_locked(vt_orderid, True)
+
+                gateway_order: OrderData | None = gateway.orders.get(vt_orderid)
+                if gateway_order is not None:
+                    run.orders[vt_orderid] = to_payload(gateway_order)
+                    if not gateway_order.is_active():
+                        run.active_orderids.discard(vt_orderid)
+                        run._set_order_active_locked(vt_orderid, False)
+
+                submitted.append({
+                    "vt_symbol": vt_symbol,
+                    "direction": direction.value,
+                    "volume": round(volume, 4),
+                    "price": price,
+                    "vt_orderid": vt_orderid,
+                })
+                run._add_log_locked(
+                    _("收尾平仓委托：{} {} {}@{}").format(
+                        vt_symbol, direction.value, volume, price
+                    )
+                )
+
+            run.updated_at = _now_iso()
+            run.persist_locked()
+            run.broadcast_locked()
+            snapshot: dict[str, Any] = run.snapshot_locked(detail=True)
+            errors: str = "；".join(
+                f"{row['vt_symbol']} {row['reason']}" for row in unflattened
+            )
+            record_event(
+                user_id,
+                "strategy_run_flatten",
+                success=not unflattened,
+                gateway_name=PAPER_GATEWAY_NAME,
+                detail={
+                    "run_id": run.run_id,
+                    "strategy_name": run.strategy_name,
+                    "submitted": submitted,
+                    "unflattened": unflattened,
+                },
+                error=errors,
+            )
+            return {
+                "ok": True,
+                "run": snapshot,
+                "submitted": submitted,
+                "unflattened": unflattened,
+            }
+
+    def ack_alert(self, user_id: str, run_id: str, alert_id: str) -> dict[str, Any]:
+        """
+        Acknowledge an active monitor alert.
+        """
+        run: StrategyRun = self._get_owned_run(user_id, run_id)
+
+        with run.lock:
+            alert: dict[str, Any] = run.ack_monitor_alert_locked(alert_id, user_id)
+            run.updated_at = _now_iso()
+            run.persist_locked()
+            run.broadcast_locked()
+            return alert
+
+    def get_overview(self, user_id: str) -> dict[str, Any]:
+        """
+        Return the health overview of the runs of a user.
+        """
+        with self.lock:
+            self._ensure_user_loaded_locked(user_id)
+            runs: list[StrategyRun] = [
+                run
+                for run in self.runs.values()
+                if run.user_id == user_id and not run.deleted
+            ]
+
+        items: list[dict[str, Any]] = []
+        pending_counts: dict[str, int] = {
+            "paused": 0,
+            "interrupted": 0,
+            "error": 0,
+            "risk_stopped": 0,
+        }
+        health_counts: dict[str, int] = {"normal": 0, "warning": 0, "error": 0}
+        status_counts: dict[str, int] = {}
+
+        for run in runs:
+            with run.lock:
+                snapshot: dict[str, Any] = run.snapshot_locked(detail=True)
+                alerts: list[dict[str, Any]] = list(snapshot.get("active_alerts", []))
+                active_count: int = len(alerts)
+                pending: list[str] = []
+                if run.status in pending_counts:
+                    pending.append(run.status)
+                    pending_counts[run.status] += 1
+
+                if run.status in ("error", "interrupted", "risk_stopped"):
+                    health: str = "error"
+                elif run.status == "paused" or active_count > 0:
+                    health = "warning"
+                else:
+                    health = "normal"
+
+                health_counts[health] += 1
+                status_counts[run.status] = status_counts.get(run.status, 0) + 1
+                items.append({
+                    "run_id": run.run_id,
+                    "strategy_name": run.strategy_name,
+                    "status": run.status,
+                    "health": health,
+                    "pending": pending,
+                    "active_alert_count": active_count,
+                    "active_alerts": [
+                        {
+                            "id": alert.get("id", ""),
+                            "kind": alert.get("kind", ""),
+                            "severity": alert.get("severity", "warning"),
+                            "message": alert.get("message", ""),
+                            "acknowledged": bool(alert.get("acknowledged", False)),
+                        }
+                        for alert in alerts
+                    ],
+                    "last_tick_at": snapshot.get("last_tick_at", ""),
+                    "last_bar_time": snapshot.get("last_bar_time", ""),
+                    "updated_at": snapshot.get("updated_at", ""),
+                })
+
+        items.sort(key=lambda item: str(item.get("updated_at", "")), reverse=True)
+        return {
+            "generated_at": _now_iso(),
+            "summary": {
+                "total": len(items),
+                "status": status_counts,
+                "health": health_counts,
+            },
+            "pending": pending_counts,
+            "runs": items,
+        }
+
+    def all_runs(self) -> list[StrategyRun]:
+        """
+        Return every non deleted run of all registered users.
+        """
+        with self.lock:
+            for user_id in list_users():
+                self._ensure_user_loaded_locked(user_id)
+
+            return [run for run in self.runs.values() if not run.deleted]
 
     def list_runs(self, user_id: str) -> list[dict[str, Any]]:
         """
@@ -1786,13 +2773,18 @@ class StrategyRunService:
 
             return run.reconciliation_locked()
 
-    def start_run(self, user_id: str, run_id: str) -> dict[str, Any]:
+    def start_run(
+        self,
+        user_id: str,
+        run_id: str,
+        confirm_restart: bool = False
+    ) -> dict[str, Any]:
         """
         Start a run.
         """
         run: StrategyRun = self._get_owned_run(user_id, run_id)
         with run.lock:
-            return run.start_locked()
+            return run.start_locked(confirm_restart=confirm_restart)
 
     def pause_run(self, user_id: str, run_id: str) -> dict[str, Any]:
         """
@@ -1833,6 +2825,7 @@ class StrategyRunService:
                 if run.status in ACTIVE_RUN_STATUSES:
                     raise ValueError(_("运行中的策略无法删除，请先停止策略"))
 
+                run.resolve_all_monitor_alerts_locked(_("策略运行实例已删除"))
                 run.deleted = True
                 path: Path = get_user_strategy_run_path(user_id).joinpath(
                     f"{run.run_id}.json"
@@ -1968,6 +2961,7 @@ class StrategyRunService:
                 data["error"] = INTERRUPTED_MESSAGE
                 data["updated_at"] = now
                 data["stopped_at"] = data.get("stopped_at") or now
+                _resolve_record_monitor_alerts(data, now, _("服务重启导致策略运行中断"))
                 raw_alerts: Any = data.get("alerts")
                 alerts: list[Any] = (
                     list(raw_alerts) if isinstance(raw_alerts, list) else []

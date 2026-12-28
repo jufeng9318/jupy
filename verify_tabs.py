@@ -14,12 +14,12 @@ for child in children:
     class_name = type(child).__name__
     if "Tab" in class_name or "Layout" in class_name:
         print(f"  ✓ {class_name}")
-        
+
 # 特别检查 QTabWidget
 tab_widgets = dialog.findChildren(type(dialog).QTabWidget if hasattr(type(dialog), 'QTabWidget') else object)
 for tw in tab_widgets:
     if hasattr(tw, 'count'):
-        print(f"\n找到 QTabWidget:")
+        print("\n找到 QTabWidget:")
         print(f"  选项卡数量: {tw.count()}")
         for i in range(tw.count()):
             print(f"  - 选项卡 {i}: {tw.tabText(i)}")

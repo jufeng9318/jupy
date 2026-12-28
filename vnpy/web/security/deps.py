@@ -97,6 +97,36 @@ def require_operator(
     return actor.user_id
 
 
+def get_operator_actor(
+    actor: Annotated[CurrentUser, Depends(get_current_actor)]
+) -> CurrentUser:
+    """
+    Return the current actor when it may modify platform data.
+    """
+    if actor.role not in OPERATOR_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="当前账号为只读角色，无权限执行该操作"
+        )
+
+    return actor
+
+
+def require_admin(
+    actor: Annotated[CurrentUser, Depends(get_current_actor)]
+) -> str:
+    """
+    Allow only the administrator role.
+    """
+    if actor.role != ROLE_ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="只有管理员可以执行该操作"
+        )
+
+    return actor.user_id
+
+
 def get_ws_user(token: str) -> str:
     """
     Resolve the current user of a websocket connection.
