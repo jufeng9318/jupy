@@ -104,14 +104,24 @@ Linux 上 ta-lib 需源码编译（见 `install.sh`）；Docker 镜像已内置�
 ### Web 接口
 
 - 分层：`vnpy/web/core`（配置、运行时、路径、异常）、`vnpy/web/security`（AST 白名单、鉴权）、`vnpy/web/bridge`（事件桥接）、`vnpy/web/services`（业务适配）、`vnpy/web/routers`（HTTP 路由）、`vnpy/web/workers`（回测子进程）。
-- 页面结构：`web/src/layouts/MainLayout.vue` 的菜单顺序固定为总览、数据管理、交易、策略管理、回测、回测记录、AI 助手、全局配置；交易页 `Trading.vue` 直接嵌入 `Monitor.vue`，不再保留独立的实时监控路由与菜单，修改菜单或页面归属时需同步 `web/src/router/index.ts`。全局悬浮的智能客服组件 `SupportAssistant.vue` 也挂载在 `MainLayout.vue`。
+- 页面结构：`web/src/layouts/MainLayout.vue` 的菜单顺序固定为总览、数据管理、交易、策略管理、回测、回测记录、策略运行、AI 助手、全局配置；交易页 `Trading.vue` 直接嵌入 `Monitor.vue`，不再保留独立的实时监控路由与菜单，修改菜单或页面归属时需同步 `web/src/router/index.ts`。全局悬浮的智能客服组件 `SupportAssistant.vue` 也挂载在 `MainLayout.vue`。
 - 事件桥接：`EventBridge` 通过 `EventEngine.register_general` 一次性接管全部事件，用 `loop.call_soon_threadsafe` 送入 asyncio 侧；tick 与 log 在 asyncio 侧限流合并。
-- 订阅者模型：每个 WebSocket 连接持有一个 `Subscriber`（channel 集合 + symbol 集合 + 独立队列），队列满时丢弃最旧帧，慢客户端不阻塞其他连接。
-- 源码安全：`vnpy/web/security/ast_guard.py` 是用户源码进入系统的唯一闸门，在「保存源码」与「启动回测」两个入口强制执行。桌面的 `check_syntax` 只做 `ast.parse`，两者不可互相替代。
+- 订阅者模型：每个 WebSocket 连接持有一个 `Subscriber`（channel 集合 + symbol 集合 + 独立队列），队列满时丢弃最旧帧，慢客户端不阻塞其他连接。`backtest_progress` 含策略名与 run_id，必须通过 `broadcast_to_user` 按任务所属用户定向推送，不能使用全局 `broadcast`。
+- 账号与权限：首个注册账号为 `admin`，后续注册为 `trader`；`viewer` 为只读角色。所有写接口（策略/数据/回测/配置修改、交易与添加接口）统一使用 `security.deps.require_operator`，角色以 `user.json` 磁盘记录为准（优先于令牌中的 role）；`get_current_user` 仅用于只读接口。
+- 源码安全：`vnpy/web/security/ast_guard.py` 是用户源码进入系统的唯一闸门，在「保存源码」、「启动回测」以及「创建/启动策略运行」入口强制执行。桌面的 `check_syntax` 只做 `ast.parse`，两者不可互相替代。
 - 回测隔离：一个回测一个 `spawn` 子进程，进度经 `multiprocessing.Queue`，取消经 `multiprocessing.Event`；子进程入口 `backtest_worker_entry` 必须定义在模块级。参数优化同样在独立子进程中按参数组合顺序执行，每个组合归档为独立 run 并共享 `optimization_id`。
+- 回测排队：`BacktestService` 用 FIFO 待执行队列，槽位满时立即返回 `pending` 快照与 `queue_position`，由 `release_slot` 按顺序把槽位交给下一个任务并启动；排队上限由 `VNPY_WEB_MAX_QUEUED_BACKTESTS` 控制，结束后任务快照保留 1 小时由 `_purge_expired` 清理，排队任务可直接取消。
 - 回测超时：`BacktestService` 在进度轮询中检查超时，超时后先置位取消事件，仍未退出则终止子进程并标记失败。
-- 回测前校验：`BacktestService.start` 与 `start_optimization` 通过 `validate_contract_settings` 检查合约参数的 `long_rate`/`short_rate`/`size`/`pricetick`，缺失或不完整时返回 400。
-- 交易替代：`trading_router` 提供连接/断开网关（连接与断开均需 `VNPY_WEB_TRADING_ENABLED=1`，连接前接口必须已添加）、合约查询（`flt` 大小写不敏感匹配并返回 `price_digits`）与活动委托列；`/api/trading/gateways` 返回已注册的接口名。前端交易页含接口目录、合约查询与断开按钮，监控面板支持活动委托、单笔撤单与持仓回填平仓。
+- 回测前校验：`BacktestService.start` 与 `start_optimization` 在入队前通过 `validate_contract_settings` 检查合约参数的 `long_rate`/`short_rate`/`size`/`pricetick`，缺失或不完整时返回 400。
+- 交易替代：`trading_router` 提供连接/断开网关（实盘网关需 `VNPY_WEB_TRADING_ENABLED=1`、接口必须已添加，连接与下单还必须先经 `POST /api/trading/live/confirm` 获取一次性确认令牌；内置模拟盘 `PAPER` 不受开关和令牌限制）、合约查询（`flt` 大小写不敏感匹配并返回 `price_digits`）与活动委托列；`/api/trading/gateways` 返回已注册的接口名。前端交易页含接口目录、紧急停止栏、模拟盘行情卡片、合约规则、网关连接监控与成交回报对账、合约查询与断开按钮，监控面板支持活动委托、单笔撤单与持仓回填平仓。实盘连接与下单在前端需输入确认短语后申请令牌，再携带令牌调用接口。
+- 内置模拟盘：`vnpy/web/services/paper_gateway.py` 的 `PaperGateway`（`default_name="PAPER"`）在 `gateway_catalog.GATEWAY_SPECS` 中以 `builtin=True` 登记并随 `Runtime` 启动自动注册，无需安装接口包；`trading_service.connect` 对模拟盘仍保存连接配置。模拟盘在内存中维护资金、冻结、手续费、持仓与委托，缓存 `EVENT_TICK`/`EVENT_CONTRACT` 并在 `publish_tick` 推送模拟行情时撮合活动委托；支持限价、市价、STOP、FAK、FOK、部分成交、撤单释放冻结与 `reset`/`get_state`/`check_consistency`。`POST /api/trading/paper/tick` 推送模拟行情、`POST /api/trading/paper/reset` 重置账本，均写审计。市场规则与费用模型对齐阶段 A：`get_effective_rule`/`set_contract_rule` 支持逐合约配置 `price_limit`、`slippage`、`long_rate`、`short_rate`、`size`、`pricetick`（`GET/POST /api/trading/paper/rules` 与前端“合约规则”），默认股票交易所涨跌停 `0.10`、其它交易所 `0`，滑点 `0`，多/空费率默认等于 `fee_rate`；以该合约上一笔 tick 作为 `pre_close`，委托价格超出涨跌停范围时拒单，成交价按滑点调整、按 `pricetick` 取整并夹取在涨跌停内。重置账本保留已配置规则但清空 `pre_closes`。简化假设（卖空不占保证金、不模拟 T+1/日终结算/一字板排队、重启后账本重置）需保持文档同步。
+- 紧急停止与对账：`Runtime.trading_halted` 保存进程级紧急停止状态；`POST /api/trading/emergency-stop` 撤销全部活动委托、禁止新委托与连接网关（撤单、断开、重置模拟盘仍允许）、清空待用实盘确认令牌并自动暂停运行中的策略，`POST /api/trading/emergency-resume` 解除；断开模拟盘 `PAPER` 同样会暂停运行中的策略并写入告警；紧急停止期间网关监控不会自动重连。`GET /api/trading/status` 返回开关、紧急停止、模拟盘连接状态与 `gateways` 监控健康状态，`GET /api/trading/reconciliation` 返回各网关统计、成交回报对账 `trade_reconciliation` 与模拟盘账本一致性检查结果。前端交易页根据 `auth.tradingEnabled` 与网关 `paper` 标志分别放行模拟盘操作，紧急停止时禁用新委托。
+- 受控实盘与网关监控：`trading_service` 提供一次性实盘确认令牌（`LiveConfirmation`，`issue_live_confirmation` / `consume_live_confirmation` / `clear_live_confirmations`，存于 `Runtime.live_confirmations`，由 `trading_lock` 保护，默认 TTL `live_confirm_ttl=120s`，绑定 `user_id`/`action`/`gateway_name`，动作限 `connect`/`order`）；实盘连接和下单必须携带有效令牌，模拟盘不受影响。`GatewayMonitorService`（`vnpy/web/services/gateway_monitor.py`）在 `Runtime.start` 启动后台线程（默认 5 秒，可通过 `VNPY_WEB_GATEWAY_MONITOR_INTERVAL` 调整，测试设 0 可关闭）并可由 `check_once` 手动驱动：读取网关 `connected` 属性，对曾连接且非显式断开的网关按指数退避（`gateway_reconnect_delay` 到 `gateway_reconnect_max_delay`）调用保存的连接配置重连，连接请求有 `gateway_connect_grace` 宽限期，用户断开后 `desired=False` 不再自动重连，紧急停止期间冻结重连；缺少 `connected` 属性的网关按内部自管理处理并视为已连接。`build_trade_reconciliation` 校验成交回报与主引擎委托累计成交是否一致，异常按网关并入对账结果。`trading_audit` 新增 `live_confirm` 与 `paper_rules` 动作记录。
+- 策略自动运行：`vnpy/web/services/strategy_run_service.py` 的 `StrategyRunService` / `StrategyRun` 以模拟盘 `PAPER` 的 `EVENT_TICK` 驱动 `AlphaStrategy`，按 1m/5m/15m/1h 将 tick 聚合为全局周期 K 线，仅在周期切换时调用 `on_bars`（首次 tick 初始化周期，复制上一周期全部合约 K 线）；只接受 `PAPER` 行情与本策略自身委托归属。`StrategyRun` 实现 `AlphaStrategy` 所需的 `get_signal`/`write_log`/`get_cash_available`/`get_holding_value`/`send_order`/`cancel_order` 接口，按策略维护净持仓、均价、已实现/浮动盈亏、手续费与周期级每日盈亏，并可通过 `GET /api/strategy-runs/{run_id}/reconciliation` 与模拟盘账户持仓对账。生命周期状态为 `created` / `running` / `paused` / `stopped` / `risk_stopped` / `error` / `interrupted`；暂停会撤销活动委托并继续记录最新价用于估值，停止先置为非运行状态再撤单，保证停止后不再发单；`on_init`/`on_bars`/`on_trade` 回调异常会将实例置为 `error` 并告警。
+- 策略运行风控与通知：下单前依次检查紧急停止、模拟盘连接、单笔数量 `max_order_volume`、总仓 `max_position`（含在途委托）、当日亏损 `max_daily_loss`、每分钟下单次数 `max_orders_per_minute`，任一限制为 0 表示不启用；拒单写入 `risk_rejections`、日志与 `warning` 告警，日亏损触发时置为 `risk_stopped` 并撤销活动委托。告警与日志保存在运行记录中，状态/持仓/委托/成交/日志变化经 `EventHub.broadcast_to_user` 以 `{"type": "strategy_run", "data": snapshot}` 只推送给所属用户；断线与异常停止通过告警与日志感知（邮件/IM 暂未接入）。
+- 策略运行持久化与恢复：每个实例持久化为 `<data_root>/users/<user_id>/strategy_runs/<run_id>.json`（`paths.get_user_strategy_run_path`），服务启动时 `recover_interrupted_runs` 将遗留的 `running` / `paused` 记录标为 `interrupted`（错误信息“服务重启导致策略运行中断，请人工确认后重新启动”）并追加告警；`Runtime.close` 同样会中断活动实例。关闭的实例只能删除，运行/暂停中的实例禁止删除；重新启动会重置运行期状态。模拟盘 `PAPER` 是部署级共享账户，策略级对账在同一账户存在其它策略或手动持仓时会如实提示差异。
+- 交易审计：`vnpy/web/services/trading_audit.py` 将添加接口、连接/断开、下单、撤单、全撤、紧急停止/解除、实盘确认令牌申请、模拟盘规则修改、模拟行情推送与模拟账户重置以 JSONL 追加到 `<data_root>/audit/trading.jsonl`，记录操作人 `user_id`、动作、网关、订单摘要、成功状态与错误；**连接参数包含密码，禁止写入审计日志**。`GET /api/trading/audit` 返回最近记录。
+- 令牌密钥：`get_config()` 对缺失或占位值的 `VNPY_WEB_TOKEN_SECRET` 生成随机密钥并告警（重启后需重新登录），不再使用公开内置默认值；生产部署应显式设置环境变量。
 - 交易接口目录：`vnpy/web/services/gateway_catalog.py` 维护 25 个官方接口的安装包、字段、支持平台与连接说明（`GATEWAY_SPECS`），并同时作为 `pip install` 的白名单；`Runtime.register_optional_gateways` 启动时只自动注册本机已安装的接口包，`Runtime.add_gateway` 在 `gateway_lock` 下按需安装并注册。交易页可对目录中的接口执行「添加」：`POST /api/trading/gateways/{name}/add`（不在 `VNPY_WEB_TRADING_ENABLED` 保护范围内）会按白名单安装缺失的接口包并立即注册，无需重启；不支持当前系统的接口直接返回 400。`GET /api/trading/gateway-catalog` 与 `GET /api/trading/gateways/{name}/form` 供交易页展示目录、连接字段与账号说明；`trading_service.connect` 会按接口默认字段类型转换参数（`coerce_setting`），并把配置写入 `connect_<接口名小写>.json`，与桌面 `ConnectDialog` 共用、回填表单。
 - 微信配置：`settings_service` 将 `wechat.*` 字段独立保存到 `wechat_setting.json`，与桌面 `WechatEngine` 一致；V1.1 仅提供配置与说明。
 - AI 模型配置：Web 端在「全局配置 → 模型配置」与「AI 助手 → 模型配置」两处维护同一份每用户配置（`/api/ai/settings` → `<user_root>/ai_setting.json`），AI 助手与智能客服共用；支持 OpenAI 兼容服务，并可由 `VNPY_AI_BASE_URL` / `VNPY_AI_API_KEY` / `VNPY_AI_MODEL` 覆盖。
@@ -119,7 +129,7 @@ Linux 上 ta-lib 需源码编译（见 `install.sh`）；Docker 镜像已内置�
 - 数据管理：`vnpy/web/routers/lab_router.py` 暴露 AlphaLab 数据概览、数据服务下载、CSV 导入导出与删除；前端 `web/src/views/DataManager.vue` 分为数据浏览、下载与导入、合约参数三个标签页；`lab_name` 与 `vt_symbol` 会进入文件路径，读写前必须经过 `sanitize_lab_name` / `validate_vt_symbol` 校验。
 - K 线行情：`vnpy/web/services/bar_service.py` 负责历史 K 线，数据源为用户 AlphaLab 或平台数据库，更长周期由 1 分钟线聚合；历史窗口以该合约最后一根 K 线为终点，已停止交易的合约同样可查。`vnpy/web/bridge/bar_bridge.py` 用 `BarGenerator` 从 tick 合成实时 1m/5m/15m K 线，经 `bar` 通道推送；前端 `web/src/stores/bar.ts` 合并历史与实时序列。
 - 多用户隔离：通过 `StrategyManagerEngine.__init__` 的可选 `base_path` 参数注入用户目录，不改动桌面端默认行为。
-- 实盘下单默认关闭，由 `VNPY_WEB_TRADING_ENABLED` 控制。
+- 实盘下单默认关闭，由 `VNPY_WEB_TRADING_ENABLED` 控制；开启后实盘连接/下单仍需 `require_operator`、一次性二次确认令牌与审计，实盘确认 TTL 与网关监控/重连参数见 `WebConfig`（`VNPY_WEB_LIVE_CONFIRM_TTL`、`VNPY_WEB_GATEWAY_MONITOR_INTERVAL`、`VNPY_WEB_GATEWAY_RECONNECT_DELAY`、`VNPY_WEB_GATEWAY_RECONNECT_MAX_DELAY`、`VNPY_WEB_GATEWAY_CONNECT_GRACE`）。
 - `uvicorn --workers` 必须为 1，交易平台状态保存在进程级单例中。
 - Web 后续迭代规格见 [.trae/documents/web-v1.1-research-platform-spec.md](.trae/documents/web-v1.1-research-platform-spec.md)（**无 Qt 可运行 + 替代桌面主路径** → 可信回测 → 模拟交易 → 自动运行 → 实盘）；架构迁移背景见 [.trae/documents/web-architecture-migration-plan.md](.trae/documents/web-architecture-migration-plan.md)。V1.1 要求默认安装可不依赖 PySide6，Qt 仅可作为可选 `desktop` extra 暂留。
 
@@ -161,8 +171,17 @@ Linux 上 ta-lib 需源码编译（见 `install.sh`）；Docker 镜像已内置�
 - `runs/index.json` 的读改写必须通过 `BacktestRecorder.update_index` / `delete_run`（内含文件锁）；直接覆盖写会丢失并发任务。
 - 回测超时、服务重启留下的 `running` 记录会在启动时被标记为失败，不要依赖手动清理。
 - Web 端的回测子进程不继承父进程的运行时配置，`base_path` 等路径必须由父进程解析后通过 payload 传入。
-- 交易接口的安装包名只能来自 `gateway_catalog.GATEWAY_SPECS`，`install_gateway_package` 对非白名单包直接拒绝；新增官方接口时需同时登记 `GATEWAY_SPECS`，否则交易页目录看不到也装不上。
+- 交易接口的安装包名只能来自 `gateway_catalog.GATEWAY_SPECS`，`install_gateway_package` 对非白名单包直接拒绝；新增官方接口时需同时登记 `GATEWAY_SPECS`，否则交易页目录看不到也装不上。`builtin=True` 的条目（当前为 `PAPER`）没有安装包，`Runtime.add_gateway` 会跳平台与安装检查，切勿把 `package` 写成空字符串的普通接口。
+- 模拟盘不受 `VNPY_WEB_TRADING_ENABLED` 限制，但紧急停止期间新委托与连接网关仍返回 403；撤单、断开、重置模拟盘保持可用。判断是否模拟盘统一走 `trading_service.is_paper_gateway`，不要在前端硬编码字符串以外的逻辑。
+- 实盘连接/下单二次确认令牌是一次性的，绑定用户、动作与网关名；校验顺序为先开关/角色、再检查接口已添加、再消费令牌，避免未添加接口的错误信息被确认提示覆盖。模拟盘规则默认股票涨跌停 0.10、其它交易所 0，测试中模拟盘跨日/大幅跳价行情若未配置规则需注意委托价格涨跌停校验；`set_paper_rule` 只接受显式传入的字段，`PaperGateway.reset` 保留规则但清空 `pre_closes`/行情/账本。
+- 网关监控只对显式请求连接过且非用户主动断开的网关自动重连，紧急停止期间冻结重连；重连使用 `connect_<接口名小写>.json` 保存的配置，不写审计（非用户动作）。新增网关若没有 `connected` 布尔属性，监控无法感知断线，需由网关自身负责重连或补充该属性。
+- 模拟盘账本仅保存在 `PaperGateway` 内存中，`reset` 只清空网关自身账本并发送零持仓与账户事件，已在主引擎 OMS 中的历史委托/成交快照不会回滚；对账以 `PaperGateway.get_state` / `check_consistency` 为准。
+- 策略运行只能使用模拟盘：启动与恢复前会再次校验源码 `assert_safe`、策略类与参数，并检查 `PAPER` 已连接且未处于紧急停止；`POST /api/trading/paper/tick` 支持可选 `datetime`（ISO 字符串）写入 tick 时间，便于按周期回放测试。策略运行实例的日志/告警/风控拒单/订单/成交上限分别截断，持久化文件使用原子写。
+- 策略运行页面在 `web/src/views/StrategyRun.vue`，状态管理在 `web/src/stores/strategyRun.ts`；写接口（创建/启动/暂停/恢复/停止/删除）使用 `Depends(require_operator)`，只读接口使用 `get_current_user`，WebSocket `strategy_run` 消息必须携带所属用户定向推送。模拟盘为部署级共享账户，策略级持仓归因按本实例委托号过滤，不要绕过 `own_orderids` 直接统计网关全部成交。
+- 运行中的策略禁止删除；重启策略会清空策略级持仓/盈亏与日志并重新实例化策略类，不会自动平掉模拟盘账户已有持仓，对账会暴露差异。`on_bars` 等回调异常会被捕获并置为 `error` 状态，不要让异常穿透事件引擎线程。
 - 交易页连接前必须先「添加」接口：`trading_service.connect` 会检查 `main_engine.gateways`，未注册时返回 400；`add_gateway` 不受实盘开关限制，而 `connect` / `disconnect` 受 `VNPY_WEB_TRADING_ENABLED` 控制。
+- 新增 Web 写接口时必须使用 `Depends(require_operator)` 而非 `get_current_user`，否则 `viewer` 只读角色可以被绕过；角色校验以 `user.json` 为准。
+- 回测进度、AI 会话等携带用户内容的消息必须走 `hub.broadcast_to_user(user_id, message)`；全局 `hub.broadcast` 只用于部署级共享的行情/交易通道。
 - 智能客服是只读的：它复用 AI 工具层但只允许 `Access.READ` 工具，新增客服能力时不要暴露写工具或交易工具；客服会话必须写入 `ai_support/`，不要混入 AI 助手的 `ai_sessions/`；新增 FAQ 主题后要确保 `QUICK_QUESTIONS` 的题目能匹配到对应主题。
 - `MainEngine.__init__` 会执行 `os.chdir(TRADER_DIR)`，进程内只能存在一个 `MainEngine` 实例。
 - `uvicorn --workers` 大于 1 会导致行情内存状态分裂，必须保持为 1。

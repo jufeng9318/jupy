@@ -22,7 +22,7 @@
           v-if="active === 'order' || active === 'active_order'"
           size="small"
           type="danger"
-          :disabled="!selectedRow || !auth.tradingEnabled"
+          :disabled="!canCancelSelected"
           @click="onCancelOrder"
         >
           撤选中委托
@@ -32,7 +32,7 @@
           v-if="active === 'position'"
           size="small"
           type="warning"
-          :disabled="!selectedRow || !auth.tradingEnabled"
+          :disabled="!canCloseSelected"
           @click="onClosePosition"
         >
           平选中持仓
@@ -44,7 +44,7 @@
       </div>
 
       <div v-if="!auth.tradingEnabled && (active === 'order' || active === 'active_order' || active === 'position')" class="disabled-tip">
-        <el-alert type="warning" :closable="false" title="实盘交易未开启，无法撤单或平仓" />
+        <el-alert type="warning" :closable="false" title="实盘交易未开启，仅可对内置模拟盘（PAPER）的委托与持仓执行撤单或平仓" />
       </div>
 
       <div class="table-box">
@@ -98,6 +98,34 @@ const rows = computed(() => {
   }
 
   return monitorStore.getRows(active.value)
+})
+
+function isPaperRow(row: RowData | null): boolean {
+  if (!row) {
+    return false
+  }
+
+  if (row.gateway_name === 'PAPER') {
+    return true
+  }
+
+  return Boolean(trading.catalog.find(item => item.name === row.gateway_name)?.paper)
+}
+
+const canCancelSelected = computed<boolean>(() => {
+  if (!selectedRow.value) {
+    return false
+  }
+
+  return auth.tradingEnabled || isPaperRow(selectedRow.value)
+})
+
+const canCloseSelected = computed<boolean>(() => {
+  if (!selectedRow.value || trading.status.trading_halted) {
+    return false
+  }
+
+  return auth.tradingEnabled || isPaperRow(selectedRow.value)
 })
 
 function onRowClick(row: RowData): void {
@@ -190,6 +218,8 @@ function downloadCsv(): void {
 }
 
 onMounted(async () => {
+  await trading.loadStatus()
+
   for (const channel of channels) {
     await monitorStore.loadColumns(channel)
   }

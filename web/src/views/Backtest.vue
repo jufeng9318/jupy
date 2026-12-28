@@ -283,6 +283,11 @@ async function onRun(): Promise<void> {
     })
 
     taskId.value = task.task_id
+
+    if (task.status === 'pending') {
+      percent.value = task.percent || 0
+      progressMessage.value = task.message || `排队中（第${task.queue_position || 1}位）`
+    }
   } catch (error) {
     running.value = false
     progressMessage.value = '启动失败'
@@ -359,6 +364,11 @@ async function onOptimize(): Promise<void> {
 
     optimizationTaskId.value = task.task_id
     optimizationId.value = task.optimization_id || ''
+
+    if (task.status === 'pending') {
+      optimizationPercent.value = task.percent || 0
+      optimizationMessage.value = task.message || `排队中（第${task.queue_position || 1}位）`
+    }
   } catch (error) {
     optimizing.value = false
     optimizationMessage.value = '启动失败'

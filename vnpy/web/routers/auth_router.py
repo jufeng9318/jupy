@@ -15,9 +15,7 @@ from ..core.paths import (
     save_user_profile
 )
 from ..security.auth import (
-    AuthError,
     create_token,
-    decode_password,
     hash_password,
     verify_password
 )
@@ -77,14 +75,17 @@ def register(request: RegisterRequest) -> UserProfile:
             )
 
     new_id: str = new_user_id()
+    # The first registered account bootstraps the administrator role, the
+    # accounts registered afterwards are normal trading operators
+    role: str = "admin" if not list_users() else "trader"
 
     save_user_profile(new_id, {
         "username": request.username,
         "password": hash_password(request.password),
-        "role": "trader",
+        "role": role,
     })
 
-    return UserProfile(user_id=new_id, username=request.username, role="trader")
+    return UserProfile(user_id=new_id, username=request.username, role=role)
 
 
 @router.post("/login")
@@ -145,17 +146,3 @@ def logout(user_id: str = Depends(get_current_user)) -> dict[str, bool]:
     Log out of the current session.
     """
     return {"ok": True}
-
-
-@router.get("/decode")
-def decode(encoded: str) -> str:
-    """
-    Decode a transported password.
-    """
-    try:
-        return decode_password(encoded)
-    except AuthError as e:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(e)
-        ) from e

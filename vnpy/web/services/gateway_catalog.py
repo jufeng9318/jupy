@@ -40,6 +40,7 @@ class GatewaySpec:
     fields: dict[str, SettingValue]
     account_hint: str
     notes: str = ""
+    builtin: bool = False
 
 
 def _ctp_fields() -> dict[str, SettingValue]:
@@ -59,6 +60,27 @@ def _ctp_fields() -> dict[str, SettingValue]:
 
 # Official trading gateways from the VeighNa documentation and README.
 GATEWAY_SPECS: tuple[GatewaySpec, ...] = (
+    GatewaySpec(
+        name="PAPER",
+        display_name="模拟盘",
+        package="",
+        class_name="PaperGateway",
+        products=("模拟盘", "A股", "期货"),
+        platforms=("Windows", "Linux", "Mac"),
+        fields={
+            "初始资金": 1000000.0,
+            "手续费率": 0.0003,
+        },
+        account_hint=_(
+            "内置模拟交易接口，无需安装接口包或真实账号，"
+            "可通过交易页的模拟行情推送演练下单、撤单与持仓资金变化。"
+        ),
+        notes=_(
+            "模拟盘使用本地内存撮合，不连接任何交易柜台；"
+            "服务重启后委托、成交与资金记录会重置。"
+        ),
+        builtin=True,
+    ),
     GatewaySpec(
         name="CTP",
         display_name="CTP",
@@ -461,7 +483,7 @@ GATEWAY_SPECS: tuple[GatewaySpec, ...] = (
 
 
 _SPEC_BY_NAME: dict[str, GatewaySpec] = {spec.name: spec for spec in GATEWAY_SPECS}
-_ALLOWED_PACKAGES: set[str] = {spec.package for spec in GATEWAY_SPECS}
+_ALLOWED_PACKAGES: set[str] = {spec.package for spec in GATEWAY_SPECS if spec.package}
 
 
 def get_spec(gateway_name: str) -> GatewaySpec | None:
@@ -512,7 +534,10 @@ def load_gateway_class_or_raise(spec: GatewaySpec) -> type:
     Import the gateway class of a catalog entry or raise a Chinese error.
     """
     try:
-        module = import_module(spec.package)
+        if spec.builtin:
+            module = import_module("vnpy.web.services.paper_gateway")
+        else:
+            module = import_module(spec.package)
         gateway_class: Any = getattr(module, spec.class_name)
     except Exception as e:
         raise ValueError(_("加载接口{}失败：{}").format(spec.name, e)) from e
@@ -669,9 +694,10 @@ def build_catalog(main_engine: MainEngine) -> list[dict[str, Any]]:
     seen: set[str] = set()
 
     for spec in GATEWAY_SPECS:
-        installed: bool = package_installed(spec.package)
+        installed: bool = True if spec.builtin else package_installed(spec.package)
         is_registered: bool = spec.name in registered
         live_setting: dict[str, Any] = spec.fields
+        install_command: str = "" if spec.builtin else f"pip install {spec.package}"
 
         if is_registered:
             default_setting: dict | None = main_engine.get_default_setting(spec.name)
@@ -685,13 +711,14 @@ def build_catalog(main_engine: MainEngine) -> list[dict[str, Any]]:
             "class_name": spec.class_name,
             "products": list(spec.products),
             "platforms": list(spec.platforms),
-            "install_command": f"pip install {spec.package}",
+            "install_command": install_command,
             "account_hint": spec.account_hint,
             "notes": spec.notes,
             "installed": installed,
             "registered": is_registered,
             "ready": gateway_ready(main_engine, spec.name) if is_registered else False,
             "platform_supported": host_platform in spec.platforms,
+            "paper": spec.builtin,
             "fields": describe_fields(live_setting),
         })
         seen.add(spec.name)
@@ -715,6 +742,7 @@ def build_catalog(main_engine: MainEngine) -> list[dict[str, Any]]:
             "registered": True,
             "ready": gateway_ready(main_engine, gateway_name),
             "platform_supported": True,
+            "paper": False,
             "fields": describe_fields(dict(default_setting)),
         })
 

@@ -13,7 +13,7 @@ from fastapi.responses import StreamingResponse
 
 from ..core.runtime import get_runtime
 from ..security.ast_guard import SafetyError
-from ..security.deps import get_current_user
+from ..security.deps import get_current_user, require_operator
 from ..services import backtest_service, strategy_service
 from ..schemas.backtest import BacktestRequest, OptimizationRequest
 
@@ -33,7 +33,7 @@ def get_recorder(user_id: str) -> Any:
 @router.post("")
 async def run_backtest(
     request: BacktestRequest,
-    user_id: str = Depends(get_current_user)
+    user_id: str = Depends(require_operator)
 ) -> dict[str, Any]:
     """
     Start a backtest task in a dedicated process.
@@ -83,11 +83,11 @@ def list_tasks(user_id: str = Depends(get_current_user)) -> list[dict[str, Any]]
 @router.get("/tasks/{task_id}")
 def get_task(task_id: str, user_id: str = Depends(get_current_user)) -> dict[str, Any]:
     """
-    Return the state of a backtest task.
+    Return the state of a backtest task of the current user.
     """
     task = get_runtime().backtest_service.get_task(task_id)
 
-    if task is None:
+    if task is None or task.user_id != user_id:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="找不到该回测任务"
@@ -97,11 +97,20 @@ def get_task(task_id: str, user_id: str = Depends(get_current_user)) -> dict[str
 
 
 @router.post("/tasks/{task_id}/cancel")
-def cancel_task(task_id: str, user_id: str = Depends(get_current_user)) -> dict[str, bool]:
+def cancel_task(task_id: str, user_id: str = Depends(require_operator)) -> dict[str, bool]:
     """
-    Request the cancellation of a backtest task.
+    Request the cancellation of a backtest task of the current user.
     """
-    ok: bool = get_runtime().backtest_service.cancel(task_id)
+    service = get_runtime().backtest_service
+    task = service.get_task(task_id)
+
+    if task is None or task.user_id != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="找不到该回测任务"
+        )
+
+    ok: bool = service.cancel(task_id)
     return {"ok": ok}
 
 
@@ -272,7 +281,7 @@ def get_logs(
 
 
 @router.delete("/runs/{run_id}")
-def delete_run(run_id: str, user_id: str = Depends(get_current_user)) -> dict[str, bool]:
+def delete_run(run_id: str, user_id: str = Depends(require_operator)) -> dict[str, bool]:
     """
     Delete a backtest record.
     """
@@ -315,7 +324,7 @@ def get_run_source(
 @router.post("/runs/{run_id}/rerun")
 async def rerun(
     run_id: str,
-    user_id: str = Depends(get_current_user)
+    user_id: str = Depends(require_operator)
 ) -> dict[str, Any]:
     """
     Start a new backtest with the parameters of an existing run.
@@ -371,7 +380,7 @@ async def rerun(
 @router.post("/optimize")
 async def run_optimization(
     request: OptimizationRequest,
-    user_id: str = Depends(get_current_user)
+    user_id: str = Depends(require_operator)
 ) -> dict[str, Any]:
     """
     Start a parameter optimization task in a dedicated process.

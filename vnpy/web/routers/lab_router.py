@@ -10,7 +10,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 from ..core.paths import get_shared_lab_path, get_user_lab_path
-from ..security.deps import get_current_user
+from ..security.deps import get_current_user, require_operator
 from ..services import lab_service
 from ..schemas.lab import DownloadRequest
 
@@ -150,7 +150,7 @@ async def import_bars(
     file: Annotated[UploadFile, File()],
     lab_name: str = "default",
     interval: str = "d",
-    user_id: str = Depends(get_current_user)
+    user_id: str = Depends(require_operator)
 ) -> dict[str, Any]:
     """
     Import the bars of a contract from an uploaded csv file.
@@ -184,7 +184,7 @@ def delete_bars(
     vt_symbol: str,
     lab_name: str = "default",
     interval: str = "d",
-    user_id: str = Depends(get_current_user)
+    user_id: str = Depends(require_operator)
 ) -> dict[str, bool]:
     """
     Delete the bar data of a contract.
@@ -203,7 +203,7 @@ def delete_bars(
 async def download_bars(
     request: DownloadRequest,
     lab_name: str = "default",
-    user_id: str = Depends(get_current_user)
+    user_id: str = Depends(require_operator)
 ) -> dict[str, Any]:
     """
     Download the history bars from the datafeed service and save them.
@@ -236,7 +236,7 @@ def get_contracts(
 def set_contract(
     request: ContractSettingRequest,
     lab_name: str = "default",
-    user_id: str = Depends(get_current_user)
+    user_id: str = Depends(require_operator)
 ) -> dict[str, bool]:
     """
     Save the contract settings of the lab.

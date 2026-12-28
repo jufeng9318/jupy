@@ -58,6 +58,12 @@ const router = createRouter({
           meta: { title: '回测记录' }
         },
         {
+          path: 'strategy-runs',
+          name: 'strategy-runs',
+          component: () => import('@/views/StrategyRun.vue'),
+          meta: { title: '策略运行' }
+        },
+        {
           path: 'ai',
           name: 'ai',
           component: () => import('@/views/AiAssistant.vue'),

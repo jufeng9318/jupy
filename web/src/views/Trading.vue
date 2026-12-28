@@ -1,5 +1,48 @@
 <template>
   <div>
+    <el-card shadow="never" class="section risk-card">
+      <div class="risk-bar">
+        <div class="risk-status">
+          <el-tag :type="trading.status.trading_halted ? 'danger' : 'success'" size="small">
+            {{ trading.status.trading_halted ? '紧急停止中' : '交易正常' }}
+          </el-tag>
+          <el-tag type="info" size="small">
+            {{ auth.tradingEnabled ? '实盘开关已开启' : '实盘开关未开启' }}
+          </el-tag>
+          <el-tag :type="trading.status.paper_connected ? 'success' : 'info'" size="small">
+            模拟盘{{ trading.status.paper_connected ? '已连接' : '未连接' }}
+          </el-tag>
+        </div>
+        <div class="card-tools">
+          <el-button
+            v-if="trading.status.trading_halted"
+            size="small"
+            type="success"
+            :loading="resuming"
+            @click="onEmergencyResume"
+          >
+            解除紧急停止
+          </el-button>
+          <el-button
+            v-else
+            size="small"
+            type="danger"
+            :loading="stopping"
+            @click="onEmergencyStop"
+          >
+            紧急停止
+          </el-button>
+        </div>
+      </div>
+      <el-alert
+        v-if="trading.status.trading_halted"
+        type="error"
+        :closable="false"
+        class="gateway-result emergency-alert"
+        title="已触发紧急停止：活动委托已全部撤销，运行中的策略已自动暂停，当前禁止新委托与连接网关；撤单、断开与模拟盘重置仍然可用。"
+      />
+    </el-card>
+
     <el-card shadow="never" class="section">
       <template #header>
         <div class="card-header">
@@ -12,7 +55,7 @@
         type="info"
         :closable="false"
         class="gateway-result"
-        title="只需添加要用的接口，不必安装全部。选中 CTP、HTS 等接口后点击“添加”，系统会自动安装并加载，无需重启。"
+        title="只需添加要用的接口，不必安装全部。选中 CTP、HTS 等接口后点击“添加”，系统会自动安装并加载，无需重启；内置模拟盘 PAPER 开箱即用。"
       />
 
       <el-table
@@ -78,6 +121,14 @@
         />
 
         <el-alert
+          v-else-if="!selectedGateway.registered && selectedGateway.paper"
+          type="info"
+          :closable="false"
+          class="gateway-result"
+          title="点击下方“添加”即可启用内置模拟盘，无需安装接口包。"
+        />
+
+        <el-alert
           v-else-if="!selectedGateway.registered"
           type="info"
           :closable="false"
@@ -111,7 +162,7 @@
             <el-button
               type="primary"
               :loading="connecting"
-              :disabled="!auth.tradingEnabled || !selectedGateway.registered"
+              :disabled="!canConnectSelected"
               @click="onConnect"
             >
               连接
@@ -119,7 +170,7 @@
             <el-button
               type="danger"
               :loading="disconnecting"
-              :disabled="!auth.tradingEnabled || !selectedGateway.registered"
+              :disabled="!canDisconnectSelected"
               @click="onDisconnect"
             >
               断开
@@ -128,8 +179,165 @@
         </el-form>
 
         <el-alert v-if="gatewayResult" :type="gatewayResult.type" :closable="false" :title="gatewayResult.message" class="gateway-result" />
-        <el-alert v-if="!auth.tradingEnabled" type="warning" :closable="false" title="实盘交易未开启，可查看连接方式，但无法真正连接交易接口" />
+        <el-alert
+          v-if="!auth.tradingEnabled && !selectedGateway.paper"
+          type="warning"
+          :closable="false"
+          title="实盘交易未开启，实盘接口无法连接；可使用内置模拟盘（PAPER）进行模拟交易"
+        />
       </div>
+    </el-card>
+
+    <el-card v-if="paperAvailable" shadow="never" class="section">
+      <template #header>
+        <div class="card-header">
+          <span>模拟盘行情与账户</span>
+          <el-tag :type="trading.status.paper_connected ? 'success' : 'warning'" size="small">
+            {{ trading.status.paper_connected ? '模拟盘已连接' : '模拟盘未连接，请先在上方连接 PAPER' }}
+          </el-tag>
+        </div>
+      </template>
+
+      <el-form :inline="true" size="small" class="paper-form">
+        <el-form-item label="合约代码">
+          <el-input v-model="paperTick.symbol" placeholder="如 600000" style="width: 140px" />
+        </el-form-item>
+        <el-form-item label="交易所">
+          <el-select v-model="paperTick.exchange" style="width: 120px">
+            <el-option v-for="item in trading.exchanges" :key="item" :label="item" :value="item" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="最新价">
+          <el-input v-model="paperTick.price" placeholder="如 10.5" style="width: 120px" />
+        </el-form-item>
+        <el-form-item>
+          <el-button
+            type="primary"
+            :loading="pushingTick"
+            :disabled="!trading.status.paper_connected"
+            @click="onPushPaperTick"
+          >
+            推送模拟行情
+          </el-button>
+          <el-button type="warning" plain :loading="resettingPaper" @click="onResetPaper">
+            重置模拟账户
+          </el-button>
+          <el-button size="small" plain @click="openPaperRule">合约规则</el-button>
+        </el-form-item>
+      </el-form>
+
+      <div class="paper-summary">
+        <span>初始资金：{{ formatMoney(trading.reconciliation?.paper?.initial_capital) }}</span>
+        <span>可用资金：{{ formatMoney(trading.reconciliation?.paper?.available) }}</span>
+        <span>冻结资金：{{ formatMoney(trading.reconciliation?.paper?.frozen) }}</span>
+        <span>累计手续费：{{ formatMoney(trading.reconciliation?.paper?.fees) }}</span>
+        <el-tag :type="trading.reconciliation?.consistent === false ? 'danger' : 'success'" size="small">
+          对账{{ trading.reconciliation?.consistent === false ? '异常' : '一致' }}
+        </el-tag>
+      </div>
+
+      <el-alert
+        type="info"
+        :closable="false"
+        class="gateway-result"
+        title="模拟行情默认买一/卖一价等于最新价；下单后可按该行情成交，未成交挂单会在下一次推送行情时重新撮合。涨跌停、滑点与双边费率可在“合约规则”中配置。"
+      />
+    </el-card>
+
+    <el-dialog v-model="paperRuleVisible" title="模拟盘合约规则" width="520px">
+      <el-alert
+        type="info"
+        :closable="false"
+        class="gateway-result"
+        title="A 股默认涨跌停 ±10%，其他品种默认不限制；滑点默认 0，多/空费率默认等于模拟盘手续费率。留空字段保持不变。"
+      />
+      <el-form label-width="120px" size="small">
+        <el-form-item label="合约代码">
+          <el-input v-model="paperRuleForm.vt_symbol" placeholder="如 600000.SSE" />
+        </el-form-item>
+        <el-form-item label="涨跌停比例">
+          <el-input v-model="paperRuleForm.price_limit" placeholder="如 0.1，0 表示关闭" />
+        </el-form-item>
+        <el-form-item label="滑点比例">
+          <el-input v-model="paperRuleForm.slippage" placeholder="如 0.01" />
+        </el-form-item>
+        <el-form-item label="多头费率">
+          <el-input v-model="paperRuleForm.long_rate" placeholder="如 0.001" />
+        </el-form-item>
+        <el-form-item label="空头费率">
+          <el-input v-model="paperRuleForm.short_rate" placeholder="如 0.002" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="paperRuleVisible = false">取消</el-button>
+        <el-button type="primary" :loading="paperRuleSaving" @click="onSavePaperRule">保存规则</el-button>
+      </template>
+    </el-dialog>
+
+    <el-card shadow="never" class="section">
+      <template #header>
+        <div class="card-header">
+          <span>网关连接监控与成交回报对账</span>
+          <el-button size="small" @click="refreshStatus">刷新</el-button>
+        </div>
+      </template>
+
+      <el-table
+        :data="trading.status.gateways"
+        size="small"
+        border
+        stripe
+        empty-text="暂无网关"
+      >
+        <el-table-column prop="name" label="网关" width="120" />
+        <el-table-column label="类型" width="90">
+          <template #default="{ row }">
+            <el-tag :type="row.paper ? 'info' : 'danger'" size="small">
+              {{ row.paper ? '模拟盘' : '实盘' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="连接" width="100">
+          <template #default="{ row }">
+            <el-tag :type="row.connected ? 'success' : 'warning'" size="small">
+              {{ row.connected ? '已连接' : '未连接' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="重连状态" width="130">
+          <template #default="{ row }">
+            <el-tag v-if="row.reconnecting" type="warning" size="small">自动重连中</el-tag>
+            <span v-else>{{ row.desired ? '期望连接' : '未请求连接' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="重连次数" width="90">
+          <template #default="{ row }">{{ row.reconnect_count }}</template>
+        </el-table-column>
+        <el-table-column label="最近重连" width="170">
+          <template #default="{ row }">{{ formatTime(row.last_reconnect_at) || '-' }}</template>
+        </el-table-column>
+        <el-table-column prop="last_error" label="最近错误" min-width="180" />
+      </el-table>
+
+      <div class="paper-summary">
+        <el-tag
+          :type="trading.reconciliation?.trade_reconciliation?.consistent === false ? 'danger' : 'success'"
+          size="small"
+        >
+          成交回报{{ trading.reconciliation?.trade_reconciliation?.consistent === false ? '异常' : '一致' }}
+        </el-tag>
+        <span>委托：{{ trading.reconciliation?.trade_reconciliation?.order_count ?? '-' }}</span>
+        <span>成交：{{ trading.reconciliation?.trade_reconciliation?.trade_count ?? '-' }}</span>
+      </div>
+
+      <el-alert
+        v-for="(item, index) in (trading.reconciliation?.trade_reconciliation?.anomalies || [])"
+        :key="index"
+        type="error"
+        :closable="false"
+        class="gateway-result"
+        :title="item"
+      />
     </el-card>
 
     <el-card shadow="never" class="section">
@@ -231,11 +439,11 @@
             </el-form-item>
 
             <el-form-item>
-              <el-button type="primary" :disabled="!auth.tradingEnabled" @click="onSendOrder">委托</el-button>
-              <el-button :disabled="!auth.tradingEnabled" @click="onCancelAll">全撤</el-button>
+              <el-button type="primary" :disabled="!canSendOrder" @click="onSendOrder">委托</el-button>
+              <el-button :disabled="!canCancelAll" @click="onCancelAll">全撤</el-button>
             </el-form-item>
 
-            <el-alert v-if="!auth.tradingEnabled" type="warning" :closable="false" title="实盘交易未开启，仅可查看行情" />
+            <el-alert v-if="!canSendOrder" type="warning" :closable="false" :title="orderBlockedMessage" />
           </el-form>
         </el-card>
       </el-col>
@@ -275,7 +483,7 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import KlineChart from '@/components/KlineChart.vue'
 import Monitor from '@/views/Monitor.vue'
@@ -296,7 +504,164 @@ const selectedGateway = ref<GatewayCatalogItem | null>(null)
 const connecting = ref(false)
 const disconnecting = ref(false)
 const adding = ref(false)
+const stopping = ref(false)
+const resuming = ref(false)
+const pushingTick = ref(false)
+const resettingPaper = ref(false)
+const paperRuleVisible = ref(false)
+const paperRuleSaving = ref(false)
+const paperRuleForm = ref({
+  vt_symbol: '600000.SSE',
+  price_limit: '',
+  slippage: '',
+  long_rate: '',
+  short_rate: ''
+})
 const gatewayResult = ref<{ type: 'success' | 'warning' | 'error'; message: string } | null>(null)
+
+const paperTick = ref({
+  symbol: '600000',
+  exchange: 'SSE',
+  price: ''
+})
+
+const paperAvailable = computed<boolean>(() =>
+  trading.status.paper_registered
+  || trading.catalog.some(item => Boolean(item.paper) && item.registered)
+)
+
+const selectedPaper = computed<boolean>(() => Boolean(selectedGateway.value?.paper))
+
+const canConnectSelected = computed<boolean>(() => {
+  if (!selectedGateway.value || !selectedGateway.value.registered) {
+    return false
+  }
+  if (trading.status.trading_halted) {
+    return false
+  }
+  return selectedPaper.value || auth.tradingEnabled
+})
+
+const canDisconnectSelected = computed<boolean>(() => {
+  if (!selectedGateway.value || !selectedGateway.value.registered) {
+    return false
+  }
+  if (selectedPaper.value) {
+    return true
+  }
+  return auth.tradingEnabled || trading.status.trading_halted
+})
+
+function isPaperGatewayName(gatewayName: string): boolean {
+  if (!gatewayName) {
+    return false
+  }
+  if (gatewayName === 'PAPER') {
+    return true
+  }
+  return Boolean(trading.catalog.find(item => item.name === gatewayName)?.paper)
+}
+
+const selectedOrderPaper = computed<boolean>(() => isPaperGatewayName(trading.gatewayName))
+
+const canSendOrder = computed<boolean>(() =>
+  !trading.status.trading_halted && (auth.tradingEnabled || selectedOrderPaper.value)
+)
+
+const canCancelAll = computed<boolean>(() =>
+  auth.tradingEnabled || selectedOrderPaper.value || trading.status.trading_halted
+)
+
+const orderBlockedMessage = computed<string>(() => {
+  if (trading.status.trading_halted) {
+    return '紧急停止中，禁止新委托'
+  }
+  return '实盘交易未开启，请选择内置模拟盘 PAPER 进行模拟下单，或仅查看行情'
+})
+
+function formatMoney(value: any): string {
+  if (typeof value !== 'number' || Number.isNaN(value)) {
+    return '-'
+  }
+  return value.toFixed(2)
+}
+
+function formatTime(value: string | undefined | null): string {
+  if (!value) {
+    return ''
+  }
+  return value.replace('T', ' ').slice(0, 19)
+}
+
+function openPaperRule(): void {
+  paperRuleForm.value = {
+    vt_symbol: '600000.SSE',
+    price_limit: '',
+    slippage: '',
+    long_rate: '',
+    short_rate: ''
+  }
+  paperRuleVisible.value = true
+}
+
+async function onSavePaperRule(): Promise<void> {
+  const vtSymbol: string = paperRuleForm.value.vt_symbol.trim()
+  if (!vtSymbol) {
+    ElMessage.warning('请输入合约代码')
+    return
+  }
+
+  const payload: Record<string, any> = { vt_symbol: vtSymbol }
+  const fields: Array<'price_limit' | 'slippage' | 'long_rate' | 'short_rate'> = [
+    'price_limit',
+    'slippage',
+    'long_rate',
+    'short_rate'
+  ]
+
+  for (const field of fields) {
+    const raw: string = paperRuleForm.value[field].trim()
+    if (raw === '') {
+      continue
+    }
+
+    const value: number = Number(raw)
+    if (!Number.isFinite(value) || value < 0) {
+      ElMessage.warning(`${field} 必须是不小于 0 的数字`)
+      return
+    }
+    payload[field] = value
+  }
+
+  paperRuleSaving.value = true
+
+  try {
+    const rule = await trading.setPaperRule(payload)
+    ElMessage.success(
+      `已保存 ${rule.vt_symbol} 规则：涨跌停${rule.price_limit}，滑点${rule.slippage}，多/空费率${rule.long_rate}/${rule.short_rate}`
+    )
+    paperRuleVisible.value = false
+  } catch (error) {
+    // The error is already reported by the http interceptor
+  } finally {
+    paperRuleSaving.value = false
+  }
+}
+
+async function confirmLiveAction(title: string, phrase: string, message: string): Promise<boolean> {
+  try {
+    await ElMessageBox.prompt(message, title, {
+      type: 'warning',
+      confirmButtonText: '确认',
+      cancelButtonText: '取消',
+      inputPlaceholder: phrase,
+      inputValidator: (value: string) => value === phrase || `请输入“${phrase}”`
+    })
+    return true
+  } catch (error) {
+    return false
+  }
+}
 
 const contractKeyword = ref('')
 const contractLoading = ref(false)
@@ -386,13 +751,129 @@ async function onConnect(): Promise<void> {
   connecting.value = true
 
   try {
-    const message: string = await trading.connect(connectGateway.value, connectSetting.value)
+    let confirmToken: string = ''
+
+    if (!isPaperGatewayName(connectGateway.value)) {
+      const confirmed: boolean = await confirmLiveAction(
+        '实盘连接二次确认',
+        '确认实盘连接',
+        `连接实盘接口 ${connectGateway.value} 将进入真实交易环境，请输入“确认实盘连接”继续。`
+      )
+      if (!confirmed) {
+        return
+      }
+
+      const confirmation = await trading.issueLiveConfirm('connect', connectGateway.value)
+      confirmToken = confirmation.token
+    }
+
+    const message: string = await trading.connect(
+      connectGateway.value,
+      connectSetting.value,
+      confirmToken
+    )
     gatewayResult.value = { type: 'success', message }
     ElMessage.success(message)
+    await refreshStatus()
   } catch (error) {
     gatewayResult.value = { type: 'error', message: `连接${connectGateway.value}失败，请查看日志确认原因` }
   } finally {
     connecting.value = false
+  }
+}
+
+async function refreshStatus(): Promise<void> {
+  await trading.loadStatus()
+  await trading.loadReconciliation()
+}
+
+async function onEmergencyStop(): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      '紧急停止将撤销所有网关的活动委托、自动暂停运行中的策略，并禁止新的委托与网关连接，确认继续？',
+      '紧急停止',
+      { type: 'warning', confirmButtonText: '立即停止', cancelButtonText: '取消' }
+    )
+  } catch (error) {
+    return
+  }
+
+  stopping.value = true
+
+  try {
+    const result: { count: number; message: string } = await trading.emergencyStop()
+    await trading.loadReconciliation()
+    ElMessage.warning(result.message)
+  } catch (error) {
+    // The error is already reported by the http interceptor
+  } finally {
+    stopping.value = false
+  }
+}
+
+async function onEmergencyResume(): Promise<void> {
+  resuming.value = true
+
+  try {
+    const message: string = await trading.emergencyResume()
+    await trading.loadReconciliation()
+    ElMessage.success(message)
+  } catch (error) {
+    // The error is already reported by the http interceptor
+  } finally {
+    resuming.value = false
+  }
+}
+
+async function onPushPaperTick(): Promise<void> {
+  const symbol: string = paperTick.value.symbol.trim()
+  const exchange: string = paperTick.value.exchange
+  const price: number = Number(paperTick.value.price)
+
+  if (!symbol || !exchange) {
+    ElMessage.warning('请填写模拟行情的合约代码与交易所')
+    return
+  }
+
+  if (!Number.isFinite(price) || price <= 0) {
+    ElMessage.warning('请输入大于 0 的模拟行情价格')
+    return
+  }
+
+  pushingTick.value = true
+
+  try {
+    await trading.paperTick({ symbol, exchange, price })
+    await trading.loadReconciliation()
+    ElMessage.success(`已推送模拟行情：${symbol}.${exchange} @ ${price}`)
+  } catch (error) {
+    // The error is already reported by the http interceptor
+  } finally {
+    pushingTick.value = false
+  }
+}
+
+async function onResetPaper(): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      '重置模拟账户将清空模拟盘的委托、成交与持仓，并恢复初始资金，确认继续？',
+      '重置模拟账户',
+      { type: 'warning', confirmButtonText: '重置', cancelButtonText: '取消' }
+    )
+  } catch (error) {
+    return
+  }
+
+  resettingPaper.value = true
+
+  try {
+    await trading.paperReset()
+    await trading.loadReconciliation()
+    ElMessage.success('模拟账户已重置')
+  } catch (error) {
+    // The error is already reported by the http interceptor
+  } finally {
+    resettingPaper.value = false
   }
 }
 
@@ -402,12 +883,25 @@ async function onDisconnect(): Promise<void> {
     return
   }
 
+  if (!isPaperGatewayName(connectGateway.value)) {
+    try {
+      await ElMessageBox.confirm(
+        `断开实盘网关 ${connectGateway.value} 不会自动平仓，确认继续？`,
+        '断开实盘网关',
+        { type: 'warning', confirmButtonText: '断开', cancelButtonText: '取消' }
+      )
+    } catch (error) {
+      return
+    }
+  }
+
   disconnecting.value = true
 
   try {
     const message: string = await trading.disconnect(connectGateway.value)
     gatewayResult.value = { type: 'success', message }
     ElMessage.success(message)
+    await refreshStatus()
   } catch (error) {
     gatewayResult.value = { type: 'error', message: `断开${connectGateway.value}失败，请查看日志确认原因` }
   } finally {
@@ -486,8 +980,32 @@ async function onSourceChange(): Promise<void> {
 
 async function onSendOrder(): Promise<void> {
   try {
-    const vtOrderid: string = await trading.sendOrder()
+    let confirmToken: string = ''
+
+    if (!selectedOrderPaper.value) {
+      const confirmed: boolean = await confirmLiveAction(
+        '实盘下单二次确认',
+        '确认实盘下单',
+        `将向实盘接口 ${trading.gatewayName} 发送委托：${trading.symbol} ${trading.direction} ${trading.volume} @ ${trading.price || '市价'}，请输入“确认实盘下单”继续。`
+      )
+      if (!confirmed) {
+        return
+      }
+
+      const confirmation = await trading.issueLiveConfirm('order', trading.gatewayName, {
+        symbol: trading.symbol,
+        exchange: trading.exchange,
+        direction: trading.direction,
+        offset: trading.offset,
+        volume: Number(trading.volume),
+        price: Number(trading.price || 0)
+      })
+      confirmToken = confirmation.token
+    }
+
+    const vtOrderid: string = await trading.sendOrder(confirmToken)
     ElMessage.success(`委托已发送：${vtOrderid}`)
+    await trading.loadReconciliation()
   } catch (error) {
     // The error is already reported by the http interceptor
   }
@@ -496,6 +1014,7 @@ async function onSendOrder(): Promise<void> {
 async function onCancelAll(): Promise<void> {
   const count: number = await trading.cancelAll()
   ElMessage.success(`已撤销 ${count} 笔委托`)
+  await trading.loadReconciliation()
 }
 
 onMounted(async () => {
@@ -503,6 +1022,24 @@ onMounted(async () => {
   await trading.loadCatalog()
   await trading.loadExchanges()
   await trading.loadContracts()
+  await trading.loadStatus()
+  await trading.loadReconciliation()
+
+  if (!trading.gatewayName) {
+    if (trading.gateways.includes('PAPER')) {
+      trading.gatewayName = 'PAPER'
+    } else if (trading.gateways.length) {
+      trading.gatewayName = trading.gateways[0]
+    }
+  }
+
+  if (!trading.exchange) {
+    trading.exchange = trading.exchanges.includes('SSE') ? 'SSE' : (trading.exchanges[0] || '')
+  }
+
+  if (trading.exchanges.length && !trading.exchanges.includes(paperTick.value.exchange)) {
+    paperTick.value.exchange = trading.exchanges.includes('SSE') ? 'SSE' : trading.exchanges[0]
+  }
 
   const preferred: GatewayCatalogItem | undefined =
     trading.catalog.find(item => item.registered) || trading.catalog.find(item => item.name === 'CTP') || trading.catalog[0]
@@ -532,6 +1069,43 @@ onBeforeUnmount(() => {
 <style scoped>
 .section {
   margin-top: 16px;
+}
+
+.risk-card {
+  margin-top: 0;
+}
+
+.risk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.risk-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.emergency-alert {
+  margin-top: 12px;
+  margin-bottom: 0;
+}
+
+.paper-form {
+  margin-bottom: 4px;
+}
+
+.paper-summary {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  color: #606266;
+  font-size: 13px;
 }
 
 .gateway-form {

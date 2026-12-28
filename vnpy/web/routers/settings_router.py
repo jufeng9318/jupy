@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends
 
-from ..security.deps import get_current_user
+from ..security.deps import get_current_user, require_operator
 from ..services import settings_service
 from ..schemas.settings import SettingsUpdate
 
@@ -25,7 +25,7 @@ def get_settings(user_id: str = Depends(get_current_user)) -> dict[str, Any]:
 @router.put("")
 def save_settings(
     request: SettingsUpdate,
-    user_id: str = Depends(get_current_user)
+    user_id: str = Depends(require_operator)
 ) -> dict[str, bool]:
     """
     Save the global settings.

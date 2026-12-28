@@ -2,6 +2,7 @@
 FastAPI dependencies of the web service.
 """
 
+from dataclasses import dataclass
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, status
@@ -12,14 +13,36 @@ from .auth import AuthError, decode_token
 
 bearer_scheme: HTTPBearer = HTTPBearer(auto_error=False)
 
+ROLE_ADMIN: str = "admin"
+ROLE_TRADER: str = "trader"
+ROLE_VIEWER: str = "viewer"
 
-def get_current_user(
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)]
-) -> str:
+# Roles allowed to modify state
+OPERATOR_ROLES: tuple[str, ...] = (ROLE_TRADER, ROLE_ADMIN)
+
+
+@dataclass(frozen=True)
+class CurrentUser:
     """
-    Resolve the current user from the bearer token.
+    The authenticated user of a request.
+    """
+
+    user_id: str
+    role: str
+
+
+def get_current_actor(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)]
+) -> CurrentUser:
+    """
+    Resolve the current user and role from the bearer token.
+
+    The profile on disk takes precedence over the role stored in the
+    token, so a role change takes effect without waiting for the token
+    to expire.
     """
     from ..core.config import get_config
+    from ..core.paths import load_user_profile
 
     if credentials is None:
         raise HTTPException(
@@ -44,7 +67,34 @@ def get_current_user(
             detail="登录凭证无效"
         )
 
-    return user_id
+    profile: dict = load_user_profile(user_id)
+    role: str = str(profile.get("role") or payload.get("role") or ROLE_VIEWER)
+
+    return CurrentUser(user_id=user_id, role=role)
+
+
+def get_current_user(
+    actor: Annotated[CurrentUser, Depends(get_current_actor)]
+) -> str:
+    """
+    Resolve the current user from the bearer token.
+    """
+    return actor.user_id
+
+
+def require_operator(
+    actor: Annotated[CurrentUser, Depends(get_current_actor)]
+) -> str:
+    """
+    Allow only the roles that may modify platform data.
+    """
+    if actor.role not in OPERATOR_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="当前账号为只读角色，无权限执行该操作"
+        )
+
+    return actor.user_id
 
 
 def get_ws_user(token: str) -> str:

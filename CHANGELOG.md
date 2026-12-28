@@ -7,6 +7,14 @@ jupy 版本号自行维护，与 vnpy 上游版本解耦；`jupy-base-4.4.0` 是
 ## [Unreleased]
 
 ### 新增
+- 新增内置模拟盘网关 `PAPER`（`vnpy/web/services/paper_gateway.py`）：随服务启动自动注册、无需安装接口包与真实账号，即使 `VNPY_WEB_TRADING_ENABLED` 关闭也可连接、下单、撤单与重置；支持限价/市价/STOP/FAK/FOK、部分成交、资金与手续费账本、持仓冻结与一致性检查
+- Web 交易页新增模拟盘行情与账户卡片：支持推送模拟行情（`POST /api/trading/paper/tick`）、重置模拟账户（`POST /api/trading/paper/reset`）并展示可用资金、冻结资金、手续费与对账状态
+- 新增紧急停止与解除：`POST /api/trading/emergency-stop` 撤销所有活动委托并禁止新委托与连接网关，`POST /api/trading/emergency-resume` 恢复；撤单、断开网关与重置模拟盘在紧急停止期间仍允许
+- 新增 `GET /api/trading/status`（开关、紧急停止、模拟盘状态）与 `GET /api/trading/reconciliation`（按网关统计与模拟盘账本对账）
+- 交易操作审计补充紧急停止/解除、推送模拟行情与重置模拟账户动作
+- 新增交易操作审计日志：添加接口、连接/断开网关、下单、撤单与全撤写入 `<data_root>/audit/trading.jsonl`，记录操作人、动作、网关、订单摘要、成功状态与错误，网关连接凭据不落审计；新增 `GET /api/trading/audit` 查询接口
+- 回测任务新增 FIFO 排队能力：并发槽满时立即返回 `status=pending` 与 `queue_position`，并由 WebSocket 实时推送排队位次；支持取消排队任务，排队上限由 `VNPY_WEB_MAX_QUEUED_BACKTESTS` 控制
+- 账号角色落地：首个注册账号自动成为 `admin`，后续注册为 `trader`；`viewer` 为只读角色，写接口统一返回 403；`/api/auth/me` 返回角色，角色以 `user.json` 为准
 - Web 交易页新增交易接口目录，列出 CTP、CTP Mini、顶点 HTS、中泰 XTP、华鑫奇点、盈透证券等 25 个官方接口的交易品种、支持系统、安装命令与连接说明
 - 支持按需「添加」接口：`POST /api/trading/gateways/{name}/add` 在接口包未安装时自动执行 `pip install` 并立即注册，无需重启；平台不支持时返回 400
 - 新增 `GET /api/trading/gateway-catalog` 与 `GET /api/trading/gateways/{name}/form` 接口，返回目录状态、连接字段与账号说明
@@ -15,20 +23,65 @@ jupy 版本号自行维护，与 vnpy 上游版本解耦；`jupy-base-4.4.0` 是
 - 客服新增只读平台工具 `get_platform_overview`、`list_gateway_status`，与 AI 助手共用工具层且仅暴露只读工具
 - 新增客服接口 `GET /api/ai/support/status` 与 `POST /api/ai/support/chat`，客服会话归档在用户目录 `ai_support/<session_id>/`
 - Web 全局配置页新增「模型配置」标签页，与 AI 助手共用 `/api/ai/settings`，保存后立即生效
+- 新增策略自动运行（阶段 C，模拟盘）：`vnpy/web/services/strategy_run_service.py` 以 `PAPER` 模拟行情驱动 `AlphaStrategy`，支持 1m/5m/15m/1h 周期聚合、生命周期状态（created/running/paused/stopped/risk_stopped/error/interrupted）、策略级持仓与盈亏归因、与模拟盘账户对账、异常与重启中断处理
+- 新增策略运行基础风控：单笔数量、总仓（含在途委托）、当日亏损（触发后撤单并进入 `risk_stopped`）与每分钟下单次数；拒单与告警写入运行记录并定向推送
+- 新增策略运行持久化与告警日志：实例记录写入 `users/<user_id>/strategy_runs/<run_id>.json`，服务启动时把遗留的运行/暂停实例标记为 `interrupted` 并告警；状态变化通过 WebSocket `strategy_run` 只向所属用户推送
+- 新增策略运行 REST 接口 `/api/strategy-runs`（列表、创建、详情、对账、启动、暂停、恢复、停止、删除）与前端「策略运行」页面，支持新建配置、启停控制、持仓/盈亏/对账、告警、风控拒单、日志及委托成交明细查看
+- 受控实盘二次确认（阶段 D1）：新增 `POST /api/trading/live/confirm` 签发绑定用户、动作、网关的一次性短时令牌，实盘连接与下单必须携带有效 `confirm_token`；模拟盘不受影响，紧急停止清空待用令牌，令牌申请与失败操作写入审计
+- 网关连接监控与自动重连（阶段 D3）：新增 `GatewayMonitorService` 跟踪各网关连接状态，断线后按指数退避自动重连保存的连接配置，用户断开不重连、紧急停止期间冻结重连；`GET /api/trading/status` 新增 `gateways` 监控状态
+- 成交回报对账（阶段 D3）：`GET /api/trading/reconciliation` 新增 `trade_reconciliation`，校验成交回报与委托累计成交量一致性并合并进各网关异常
+- 模拟盘市场规则与费用模型（阶段 D4）：`PaperGateway` 支持按合约配置涨跌停比例、滑点、多/空费率（默认股票 ±10%、其它 0、滑点 0、多空费率等于手续费率），委托价超涨跌停拒单，成交价按滑点调整、按最小价位取整并夹取在涨跌停内，新增 `GET/POST /api/trading/paper/rules` 与交易页「合约规则」对话框
+- 受控实盘部署文档（阶段 D5）：补充 Linux/Windows 网关拓扑、PAPER 与 SimNow 演练步骤、配置项说明与交易页网关监控卡片
 
 ### 调整
+- 交易接口目录新增内置模拟盘条目（`paper: true`），`Runtime.add_gateway` 对内置接口跳过平台与安装包检查；前端交易页与监控面板按网关 `paper` 标志放行模拟盘连接、下单、撤单与平仓
+- `VNPY_WEB_TRADING_ENABLED` 关闭时不再阻止模拟盘操作；实盘网关仍保持开关与鉴权双保险
+- 监控面板与交易页新增紧急停止状态提示，紧急停止期间禁用新委托与实盘连接，但保留撤单入口
+- 回测进度 `backtest_progress` 改为按任务所属用户定向推送（`EventHub.broadcast_to_user`），不再广播给其他用户；消息新增 `queue_position` 字段
+- 回测启动在入队前完成源码安全校验与合约参数校验，参数不合法时不再占用并发槽位；已结束任务快照保留 1 小时后自动清理，避免长期运行内存累积
+- 未设置或使用占位值的 `VNPY_WEB_TOKEN_SECRET` 启动时生成随机密钥并告警，不再回退到公开的默认密钥；Token 中的 role 以 `user.json` 角色为准，调整角色无需等待旧令牌过期
 - `GET /api/trading/gateways` 返回已注册（已添加）的接口名，Web 总览与交易页据此展示接口目录与状态
 - `POST /api/trading/connect` 要求接口已添加，按接口默认字段类型转换参数，并将连接配置保存到 `connect_<接口名小写>.json`，与桌面 `ConnectDialog` 共用并回填表单
 - `GET /api/trading/gateways/{name}/default-setting` 返回合并已保存连接配置的默认值，未知接口返回 404
 - `MainLayout.vue` 全局挂载智能客服抽屉组件 `SupportAssistant.vue`；文档菜单顺序补充 AI 助手
+- `POST /api/trading/paper/tick` 支持可选 `datetime`（ISO 字符串）指定模拟 tick 时间，便于策略运行按周期回放测试
+- 紧急停止会同时自动暂停运行中的策略运行实例并在响应中返回 `paused_runs`；断开模拟盘 `PAPER` 同样自动暂停运行中的策略并记录告警
+- `MainLayout.vue` 菜单在「回测记录」之后新增「策略运行」，对应路由 `/strategy-runs`
+- 实盘连接与下单流程新增前端确认短语输入与确认令牌携带，实盘断开增加二次确认；交易页新增「网关连接监控与成交回报对账」卡片与「合约规则」配置入口
+- `PaperGateway` 费用与撮合升级：`_prepare_order` 校验涨跌停、`_match_order` 成交价应用滑点与涨跌停夹取、手续费按多/空方向取 `long_rate`/`short_rate`；策略运行服务计算策略手续费与合约乘数时改为读取 `PaperGateway.get_effective_rule`，与模拟盘账本保持一致
+- 交易状态与对账响应扩展：`GET /api/trading/status` 增加 `gateways`，`GET /api/trading/reconciliation` 增加 `trade_reconciliation`；`GET /api/trading/audit` 动作新增 `live_confirm` 与 `paper_rules`
+- 新增环境变量 `VNPY_WEB_LIVE_CONFIRM_TTL`、`VNPY_WEB_GATEWAY_MONITOR_INTERVAL`、`VNPY_WEB_GATEWAY_RECONNECT_DELAY`、`VNPY_WEB_GATEWAY_RECONNECT_MAX_DELAY`、`VNPY_WEB_GATEWAY_CONNECT_GRACE`
 
 ### 修复
-- 无
+- 修复回测进度跨用户广播泄漏策略名、`run_id` 与错误信息的问题
+- 修复回测任务查询与取消接口未校验任务归属用户的问题，非本人任务返回 404
+- 修复写接口未校验账号角色、只读账号可执行修改操作的问题
+- 移除无需登录的 `/api/auth/decode` 接口，避免无鉴权暴露密码解码入口
 
 ### 破坏性变更
-- 无
+- 写接口对 `viewer` 角色返回 403；首个注册账号为 `admin`（此前所有账号均为 `trader`）
+- 未设置 `VNPY_WEB_TOKEN_SECRET` 时不再使用固定默认密钥，改用随机密钥，服务重启后需重新登录
+- 并发槽满时 `POST /api/backtests` 返回 `pending` 任务而不是阻塞等待槽位
 
 ### 设计决策
+- 决策：受控实盘的二次确认采用服务端一次性令牌（`POST /api/trading/live/confirm` → `confirm_token`），令牌绑定用户、动作（`connect`/`order`）与网关名并带 TTL，模拟盘豁免；网关监控由 `GatewayMonitorService` 后台线程定期检查网关连接状态，仅对曾连接且非用户主动断开的网关按指数退避重连，紧急停止期间冻结重连；成交回报对账统一从主引擎 OMS 的委托与成交快照比对。
+- 原因：单独前端确认框无法防止绕过前端直接调用 API，一次性服务端令牌能确保二次确认真正生效且可审计；断线重连放入 Web 监督层可在网关未内置重连时提供兜底，同时用户主动断开不被自动重连；模拟盘市场规则对齐阶段 A 后，回测与模拟盘的涨跌停、滑点与双边费率假设一致。
+- 影响文件：`vnpy/web/services/trading_service.py`、`vnpy/web/services/gateway_monitor.py`、`vnpy/web/services/paper_gateway.py`、`vnpy/web/services/strategy_run_service.py`、`vnpy/web/core/config.py`、`vnpy/web/core/runtime.py`、`vnpy/web/routers/trading_router.py`、`vnpy/web/schemas/trading.py`、`web/src/views/Trading.vue`、`web/src/stores/trading.ts`、`web/src/api/types.ts`、`tests/test_web_live_trading.py`
+- 决策：策略自动运行复用现有 `AlphaStrategy`，由新建的 `StrategyRun` 充当 `strategy_engine`，订阅 `PAPER` 的 tick 并按全局周期桶聚合后调用 `on_bars`；策略委托以限价单发送到 `PAPER`，通过自身 `own_orderids` 归因订单、成交、持仓与盈亏；风控在下单前检查，日亏损触发后撤单并进入 `risk_stopped`。
+- 原因：复用现有 Alpha 策略模板与模拟盘撮合，避免引入 CTA 引擎与 Qt 依赖；策略级归因可在一个共享模拟盘账户内区分不同实例，并为后续阶段 D 的实盘策略运行提供 runner 基础。通知先以运行日志、站内告警和按用户 WebSocket 推送实现，邮件/IM 后续接入。
+- 影响文件：`vnpy/web/services/strategy_run_service.py`、`vnpy/web/schemas/strategy_run.py`、`vnpy/web/routers/strategy_run_router.py`、`vnpy/web/core/paths.py`、`vnpy/web/core/runtime.py`、`vnpy/web/core/app.py`、`vnpy/web/routers/trading_router.py`、`vnpy/web/services/trading_service.py`、`vnpy/web/schemas/trading.py`、`web/src/views/StrategyRun.vue`、`web/src/stores/strategyRun.ts`、`web/src/api/types.ts`、`web/src/router/index.ts`、`web/src/layouts/MainLayout.vue`
+- 决策：模拟盘实现为 Web 服务内置网关 `PaperGateway`，在 `gateway_catalog.GATEWAY_SPECS` 以 `builtin=True` 登记，由 `Runtime` 启动自动注册；账本保存在进程内存，撮合基于 `publish_tick` 与缓存的 `EVENT_TICK`。
+- 原因：阶段 B 需要在不依赖真实柜台与实盘开关的前提下跑通委托、拒单、部分成交、撤单与对账链路，并复用现有事件引擎与监控面板；内存账本不引入额外数据库依赖。
+- 影响文件：`vnpy/web/services/paper_gateway.py`、`vnpy/web/services/gateway_catalog.py`、`vnpy/web/core/runtime.py`、`vnpy/web/services/trading_service.py`、`vnpy/web/routers/trading_router.py`、`vnpy/web/schemas/trading.py`、`web/src/views/Trading.vue`、`web/src/views/Monitor.vue`、`web/src/stores/trading.ts`、`web/src/api/types.ts`
+- 决策：紧急停止状态保存在 `Runtime.trading_halted`，先置位再撤销全部活动委托；紧急停止期间仅阻止新委托与连接网关，撤单、断开与模拟盘重置保持可用；对账直接读取 `PaperGateway` 内存账本校验冻结与持仓占用。
+- 原因：确保停止瞬间不会再有新委托进入，同时保留降低风险所需的撤单与断开能力；对账不依赖异步 OMS 快照，可即时发现账本异常。
+- 影响文件：`vnpy/web/core/runtime.py`、`vnpy/web/services/trading_service.py`、`vnpy/web/routers/trading_router.py`、`web/src/views/Trading.vue`、`web/src/views/Monitor.vue`
+- 决策：回测调度改为 FIFO 显式队列，槽位释放时由 `release_slot` 直接启动下一个排队任务；任务保留 1 小时 TTL。
+- 原因：此前信号量轮询会让等待中的 HTTP 请求长时间挂起且争抢顺序不确定，`tasks` 字典还会无限增长。
+- 影响文件：`vnpy/web/services/backtest_service.py`、`vnpy/web/core/config.py`、`vnpy/web/core/runtime.py`
+- 决策：角色权限在依赖层统一用 `require_operator` 校验，角色读取 `user.json`；交易动作统一写 JSONL 审计且不记录连接凭据。
+- 原因：为后续模拟交易与受控实盘提供可追溯的操作人、只读隔离与审计基础，同时避免凭据泄露。
+- 影响文件：`vnpy/web/security/deps.py`、`vnpy/web/routers/*.py`、`vnpy/web/services/trading_audit.py`
 - 决策：接口包安装限定在 `gateway_catalog.GATEWAY_SPECS` 白名单内，在运行时互斥锁下执行；添加接口不要求开启 `VNPY_WEB_TRADING_ENABLED`。
 - 原因：只需安装实际使用的接口包，同时避免任意包安装带来的风险；关闭实盘交易时也可先查看连接方式并做好接口准备。
 - 影响文件：`vnpy/web/services/gateway_catalog.py`、`vnpy/web/core/runtime.py`、`vnpy/web/services/trading_service.py`、`vnpy/web/routers/trading_router.py`、`web/src/views/Trading.vue`、`web/src/views/Dashboard.vue`

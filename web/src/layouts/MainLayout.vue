@@ -9,6 +9,7 @@
         <el-menu-item index="/strategies">策略管理</el-menu-item>
         <el-menu-item index="/backtest">回测</el-menu-item>
         <el-menu-item index="/runs">回测记录</el-menu-item>
+        <el-menu-item index="/strategy-runs">策略运行</el-menu-item>
         <el-menu-item index="/ai">AI 助手</el-menu-item>
         <el-menu-item index="/settings">全局配置</el-menu-item>
       </el-menu>

@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from ..core.runtime import get_runtime
 from ..security.ast_guard import SafetyError
-from ..security.deps import get_current_user
+from ..security.deps import get_current_user, require_operator
 from ..services import strategy_service
 from ..schemas.strategy import (
     SettingUpdate,
@@ -58,7 +58,7 @@ def get_template(name: str = "my_alpha", user_id: str = Depends(get_current_user
 @router.post("")
 def create_strategy(
     request: StrategyCreate,
-    user_id: str = Depends(get_current_user)
+    user_id: str = Depends(require_operator)
 ) -> dict[str, Any]:
     """
     Create a new strategy.
@@ -74,7 +74,7 @@ def create_strategy(
 @router.post("/import")
 def import_strategy(
     request: StrategyImport,
-    user_id: str = Depends(get_current_user)
+    user_id: str = Depends(require_operator)
 ) -> dict[str, Any]:
     """
     Import an existing strategy source.
@@ -104,7 +104,7 @@ def get_strategy(name: str, user_id: str = Depends(get_current_user)) -> dict[st
 
 
 @router.delete("/{name}")
-def delete_strategy(name: str, user_id: str = Depends(get_current_user)) -> dict[str, bool]:
+def delete_strategy(name: str, user_id: str = Depends(require_operator)) -> dict[str, bool]:
     """
     Remove a strategy from the registry.
     """
@@ -124,7 +124,7 @@ def read_source(name: str, user_id: str = Depends(get_current_user)) -> dict[str
 def write_source(
     name: str,
     request: SourceUpdate,
-    user_id: str = Depends(get_current_user)
+    user_id: str = Depends(require_operator)
 ) -> dict[str, bool]:
     """
     Write the source code of a strategy.
@@ -153,7 +153,7 @@ def check_source(
 
 
 @router.post("/{name}/reload")
-def reload_strategy(name: str, user_id: str = Depends(get_current_user)) -> dict[str, Any]:
+def reload_strategy(name: str, user_id: str = Depends(require_operator)) -> dict[str, Any]:
     """
     Reload the source code of a strategy.
     """
@@ -172,7 +172,7 @@ def get_parameters(name: str, user_id: str = Depends(get_current_user)) -> dict[
 def update_setting(
     name: str,
     request: SettingUpdate,
-    user_id: str = Depends(get_current_user)
+    user_id: str = Depends(require_operator)
 ) -> dict[str, bool]:
     """
     Update the default parameters of a strategy.

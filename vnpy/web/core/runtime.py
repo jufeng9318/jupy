@@ -36,6 +36,10 @@ class Runtime:
         self.event_engine: EventEngine = EventEngine()
         self.main_engine: MainEngine = MainEngine(self.event_engine)
         self.gateway_lock: threading.Lock = threading.Lock()
+        self.trading_halted: bool = False
+        self.trading_lock: threading.Lock = threading.Lock()
+        self.live_confirmations: dict[str, Any] = {}
+        self.loop: asyncio.AbstractEventLoop | None = None
         self.register_optional_gateways()
 
         self.hub: EventHub = EventHub()
@@ -53,12 +57,25 @@ class Runtime:
 
         self.backtest_service: BacktestService = BacktestService(
             max_concurrent=self.config.max_concurrent_backtests,
-            timeout=self.config.backtest_timeout
+            timeout=self.config.backtest_timeout,
+            max_queued=self.config.max_queued_backtests
         )
 
         # A run left in the running state was interrupted by a previous
         # service process, so it cannot make progress anymore
         recover_stale_runs(self.config.data_root)
+
+        from ..services.strategy_run_service import (
+            StrategyRunService,
+            recover_interrupted_runs,
+        )
+
+        recover_interrupted_runs(self.config.data_root)
+        self.strategy_run_service: StrategyRunService = StrategyRunService(self)
+
+        from ..services.gateway_monitor import GatewayMonitorService
+
+        self.gateway_monitor: GatewayMonitorService = GatewayMonitorService(self)
 
     def register_optional_gateways(self) -> None:
         """
@@ -98,7 +115,7 @@ class Runtime:
         if spec is None:
             raise ValueError(_("找不到接口{}").format(gateway_name))
 
-        if current_platform() not in spec.platforms:
+        if not spec.builtin and current_platform() not in spec.platforms:
             platforms: str = " / ".join(spec.platforms)
             raise ValueError(_("{}不支持当前操作系统，请在{}上添加").format(spec.display_name, platforms))
 
@@ -106,7 +123,7 @@ class Runtime:
             if gateway_name in self.main_engine.gateways:
                 return _("{}已经添加").format(spec.display_name)
 
-            if not package_installed(spec.package):
+            if not spec.builtin and not package_installed(spec.package):
                 self.main_engine.write_log(_("正在安装接口包{}").format(spec.package), gateway_name)
                 install_gateway_package(spec.package)
 
@@ -124,9 +141,9 @@ class Runtime:
         """
         Start the background tasks of the runtime.
         """
-        import asyncio
-
         loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
+        self.loop = loop
+        self.gateway_monitor.start()
         self.bridge.start(loop, self.event_engine)
         self.backtest_service.bind_loop(loop)
 
@@ -134,6 +151,9 @@ class Runtime:
         """
         Stop the runtime and release the resources.
         """
+        self.loop = None
+        self.gateway_monitor.stop()
+        self.strategy_run_service.close()
         self.bridge.stop()
         self.backtest_service.cleanup()
         self.main_engine.close()

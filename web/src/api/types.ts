@@ -34,6 +34,7 @@ export interface BacktestTask {
   error: string
   completed: number
   total: number
+  queue_position?: number
 }
 
 export interface BacktestRun {
@@ -128,9 +129,60 @@ export interface GatewayCatalogItem {
   registered: boolean
   ready: boolean
   platform_supported: boolean
+  paper?: boolean
   fields: GatewayField[]
   setting?: Record<string, any>
   connect_file?: string
+}
+
+export interface GatewayHealth {
+  name: string
+  connected: boolean
+  paper: boolean
+  desired: boolean
+  reconnecting: boolean
+  reconnect_attempts: number
+  reconnect_count: number
+  last_connected_at: string
+  last_disconnected_at: string
+  last_reconnect_at: string
+  next_reconnect_in: number
+  last_error: string
+}
+
+export interface TradingStatus {
+  trading_enabled: boolean
+  trading_halted: boolean
+  paper_registered: boolean
+  paper_connected: boolean
+  gateways: GatewayHealth[]
+}
+
+export interface TradeReconciliation {
+  consistent: boolean
+  order_count: number
+  trade_count: number
+  anomalies: string[]
+}
+
+export interface ReconciliationResult {
+  generated_at: string
+  trading_halted: boolean
+  consistent: boolean
+  gateways: Array<Record<string, any>>
+  trade_reconciliation?: TradeReconciliation
+  paper: Record<string, any> | null
+}
+
+export interface PaperRule {
+  vt_symbol: string
+  symbol: string
+  price_limit: number
+  slippage: number
+  long_rate: number
+  short_rate: number
+  size: number
+  pricetick: number
 }
 
 export interface SettingEntry {
@@ -262,4 +314,97 @@ export interface SupportMessage {
   content: string
   suggestions?: SupportSuggestion[]
   toolNames?: string[]
+}
+
+export interface StrategyRunRisk {
+  max_order_volume: number
+  max_position: number
+  max_daily_loss: number
+  max_orders_per_minute: number
+}
+
+export interface StrategyRunPosition {
+  vt_symbol: string
+  volume: number
+  direction: string
+  avg_price: number
+  last_price: number
+  unrealized_pnl: number
+  realized_pnl: number
+}
+
+export interface StrategyRunLog {
+  time: string
+  message: string
+}
+
+export interface StrategyRunAlert {
+  time: string
+  level: string
+  message: string
+}
+
+export interface StrategyRunRejection {
+  time: string
+  rule: string
+  message: string
+  detail?: Record<string, any>
+}
+
+export interface StrategyRun {
+  run_id: string
+  user_id: string
+  strategy_name: string
+  class_name: string
+  interval: string
+  lab_name: string
+  signal_name: string
+  vt_symbols: string[]
+  setting: Record<string, any>
+  risk: StrategyRunRisk
+  status: string
+  error: string
+  created_at: string
+  updated_at: string
+  started_at: string
+  stopped_at: string
+  bars_processed: number
+  last_bar_time: string
+  gateway_name: string
+  paper_connected: boolean
+  positions: StrategyRunPosition[]
+  realized_pnl: number
+  unrealized_pnl: number
+  fees: number
+  total_pnl: number
+  daily_pnl: number
+  order_count: number
+  trade_count: number
+  active_order_count: number
+  alert_count: number
+  risk_rejection_count: number
+  logs?: StrategyRunLog[]
+  alerts?: StrategyRunAlert[]
+  risk_rejections?: StrategyRunRejection[]
+  orders?: Record<string, any>[]
+  trades?: Record<string, any>[]
+}
+
+export interface StrategyRunReconciliationMatch {
+  vt_symbol: string
+  strategy_volume: number
+  paper_volume: number
+  diff: number
+}
+
+export interface StrategyRunReconciliation {
+  run_id: string
+  generated_at: string
+  paper_connected: boolean
+  consistent: boolean
+  skipped?: boolean
+  anomalies: string[]
+  matches: StrategyRunReconciliationMatch[]
+  strategy: Record<string, any> | null
+  paper: Record<string, any> | null
 }

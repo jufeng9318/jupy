@@ -23,7 +23,7 @@
 
 | 层级 | 目标 | 当前判断 |
 | --- | --- | --- |
-| L0 无 Qt 运行 | 默认安装不含 Qt；`vnpy.web` 与研究/交易主路径可独立启动 | **未达成**（`pyproject.toml` 仍硬依赖 PySide6） |
+| L0 无 Qt 运行 | 默认安装不含 Qt；`vnpy.web` 与研究/交易主路径可独立启动 | 已达成（Qt 已移入 `desktop` extra，无 Qt 守卫测试通过） |
 | L1 研究平台 | 数据准备 → 策略编辑 → 回测 → 复盘 → 参数优化 | 主体已通；可信度与 Qt 功能对齐仍是主线 |
 | L2 手动交易 | 网关连接、行情、委托、撤单、持仓资金监控 | 接口与页面已有雏形；连接 UI / 对账未闭环 |
 | L3 模拟自动交易 | 策略实例启停、模拟成交、持仓恢复 | **未做** |
@@ -107,6 +107,9 @@
 | B12 | 交易页无网关连接表单 | store 有 `connect`，页面未接；本机无 CTP | **已修**（网关选择、默认参数、连接提示） |
 | B13 | Alpha 撮合规则偏简化 | 固定 ±10% 涨跌停、触价全成 | **已修**（默认 A 股主板 ±10%，合约可配 `price_limit`/`slippage`，`price_limit=0` 关闭；触价全成与不模拟 T+1 写入文档假设） |
 | B14 | 统计除零 | `max_drawdown==0` 时崩溃 | **已修** |
+| B15 | 回测进度广播串用户、任务接口越权 | `broadcast` 把策略名/`run_id`/错误发给其他用户连接，任务查询/取消未校验归属 | **已修**（`broadcast_to_user` 按任务所属用户推送；非本人任务返回 404） |
+| B16 | 角色校验缺失、交易无审计、默认密钥 | JWT 中 role 从未校验，任何登录账号可写；连接凭据无审计；未设密钥时使用公开默认值 | **已修**（`require_operator` 写接口校验、`trading_audit` JSONL、占位密钥随机化并告警、移除 `/api/auth/decode`） |
+| B17 | 回测排队挂起请求、任务无限累积 | 槽位不足时 HTTP 请求阻塞等待，`tasks` 字典不清理 | **已修**（FIFO 队列 + `pending`/`queue_position`、排队上限、1 小时 TTL 清理、可取消排队任务） |
 
 ### 3.3 本轮已落地的代码位置（供回归）
 
@@ -290,6 +293,14 @@
 
 **阶段 B 前置**：阶段 A DoD 完成；实盘开关仍可保持 0。
 
+**实现进展（P1 已完成）**：
+
+- B1：新增内置模拟盘网关 `PAPER`（`vnpy/web/services/paper_gateway.py`），自动注册、不受实盘开关限制，支持委托、拒单、部分成交、撤单、资金/持仓账本与 `GET /api/trading/reconciliation` 对账；简化假设（卖空不占保证金、不模拟 T+1/日终结算、重启后重置）已记录在 `docs/community/app/web_interface.md`。
+- B2：交易审计已覆盖添加接口、连接/断开、下单、撤单、全撤、紧急停止/解除、模拟行情与模拟账户重置（`<data_root>/audit/trading.jsonl`）。
+- B3：前端 WebSocket 断线重连后重新订阅监控通道，页面刷新恢复状态（`GET /api/trading/status` 与监控快照）；不断开网关即可自愈。
+- B4：监控面板「活动委托」对齐桌面 ActiveOrderMonitor，仅展示活动状态并支持单笔撤单；模拟盘订单同样支持撤单与持仓回填平仓。
+- 同时落地 `POST /api/trading/emergency-stop` / `emergency-resume` 与紧急停止态，为阶段 D2 的实盘紧急停止提供基础（策略停止待阶段 C）。
+
 ---
 
 ### 阶段 C — V1.3 策略自动运行（Paper）
@@ -303,6 +314,15 @@
 | C3 持仓与委托归属 | 策略级持仓/盈亏与账户级对账 | 无重复下单；停止后不再发单 |
 | C4 基础风控 | 单笔数量、总仓、日亏损、下单频率 | 触发后拒绝并告警 |
 | C5 通知 | 邮件/日志/可选 IM | 断线、异常停止可感知 |
+
+**实现进展（P2 已完成）**：
+
+- C1：新建 Web runner `StrategyRunService` / `StrategyRun`（`vnpy/web/services/strategy_run_service.py`），复用 `AlphaStrategy`：订阅模拟盘 `PAPER` 的 tick 并按全局周期桶（1m/5m/15m/1h）聚合 K 线，仅在周期切换时调用 `on_bars`；`StrategyRun` 实现 `get_signal`/`write_log`/`get_cash_available`/`get_holding_value`/`send_order`/`cancel_order`，支持可选用户信号文件。
+- C2：实现 `created` / `running` / `paused` / `stopped` / `risk_stopped` / `error` / `interrupted` 生命周期与 `/api/strategy-runs` 启停/暂停恢复/删除接口；实例持久化为 `<data_root>/users/<user_id>/strategy_runs/<run_id>.json`，服务启动时 `recover_interrupted_runs` 将遗留运行/暂停实例标记为 `interrupted` 并提示人工确认；回调异常置为 `error` 并撤单告警。
+- C3：按策略 `own_orderids` 归因委托与成交，维护策略级净持仓、均价、已实现/浮动盈亏、手续费与每日盈亏；停止先置非运行状态再撤单，停止后不再发单；`GET /api/strategy-runs/{run_id}/reconciliation` 对比策略持仓与模拟盘账户持仓并附带账本一致性检查。模拟盘为部署级共享账户，存在其它策略/手动持仓时对账如实提示差异。
+- C4：下单前检查单笔数量、总仓（含在途委托）、当日亏损与每分钟下单次数（0 表示不启用）；拒单写入风控记录与日志告警，日亏损触发后撤销活动委托并进入 `risk_stopped`。
+- C5：告警与日志随实例持久化并通过 `EventHub.broadcast_to_user` 的 `strategy_run` 消息定向推送；紧急停止与断开模拟盘自动暂停运行中策略并告警，异常停止可感知。邮件/IM 暂未接入，后续复用全局配置实现。
+- 前端新增「策略运行」页面（`web/src/views/StrategyRun.vue`）与 store，支持新建配置、启停控制、持仓/盈亏/对账、告警、风控拒单、日志与委托成交明细查看。
 
 ---
 
@@ -319,6 +339,15 @@
 | D5 | Linux/Windows 网关拓扑文档（CTP 等）落地并演练 |
 
 未完成 D1–D4 前，文档与 UI 必须继续强调「实盘未开启」。
+
+**实现进展（P3 已完成 D1–D4 与 D5 文档；真实柜台演练需人工执行）**：
+
+- D1：保留 `VNPY_WEB_TRADING_ENABLED` 默认关闭、`require_operator` 角色校验与操作审计；新增 `POST /api/trading/live/confirm` 签发一次性短时确认令牌（绑定用户、`connect`/`order` 动作与网关），实盘连接和下单必须携带 `confirm_token`，模拟盘豁免；反馈为 400/403 并写审计，前端交易页对实盘连接/下单要求输入确认短语并展示网关监控卡片。
+- D2：紧急停止在原有全撤与禁止新委托/连接网关基础上，自动暂停运行中的策略、清空待用实盘确认令牌，并冻结网关监控的自动重连；解除后恢复。
+- D3：新增 `GatewayMonitorService`（`vnpy/web/services/gateway_monitor.py`）跟踪网关连接状态，按指数退避自动重连已保存配置，区分用户主动断开与意外断线；`GET /api/trading/status` 增加 `gateways` 状态；`GET /api/trading/reconciliation` 增加 `trade_reconciliation` 校验成交回报与委托累计成交量一致性，并并入网关异常。
+- D4：`PaperGateway` 增加逐合约规则（涨跌停、滑点、多/空费率、合约乘数、最小价位），默认与阶段 A 对齐（股票涨跌停 0.10、其它 0、滑点 0、多空费率等于手续费率）；委托价格超涨跌停拒单，成交价按滑点调整、按最小价位取整并夹取在涨跌停内；新增 `GET/POST /api/trading/paper/rules` 与前端“合约规则”对话框；策略运行手续费/合约乘数同步读取有效规则。
+- D5：`docs/community/app/web_interface.md` 增加 Linux/Windows 网关拓扑、PAPER 自动化演练与 SimNow/仿真柜台人工演练步骤；PAPER 链路已由 `tests/test_web_live_trading.py` 与既有自动化测试演练，真实柜台（CTP/SimNow）需在具备账号与网关包的环境按文档人工演练并留存审计记录。
+- 新增 `tests/test_web_live_trading.py` 覆盖实盘确认令牌（开关/角色/绑定/过期/一次性/审计）、网关监控重连与紧急停止冻结、成交回报对账与模拟盘涨跌停/滑点/双边费率。
 
 ---
 
@@ -383,7 +412,7 @@
 1. **主市场**（已拍板）：默认按 **A 股主板**近似（±10% 涨跌停、双边费率、不模拟 T+1）；期货等其他市场通过合约参数 `price_limit` / `slippage` 逐合约覆盖，`price_limit=0` 关闭涨跌停。详见 `docs/community/app/web_interface.md`。
 2. **回测请求 API**（已拍板）：Web 端以 `lab_name` 解析用户 lab 路径，保留 `lab_path` 兼容字段。
 3. **取消语义**（已拍板）：任务状态与记录统一为 `success` / `failed` / `cancelled` 三态。
-4. **Alpha 实盘 runner**：新建 Web runner，还是桥接现有 CTA/组合策略引擎？
+4. **Alpha 实盘 runner**（已拍板）：新建 Web runner，复用 `AlphaStrategy` 与 `PAPER` 行情驱动，后续阶段 D 扩展网关风控与审计；不桥接 CTA UI 引擎。
 5. **共享行情**：`shared/lab` 与用户 lab 的产品关系是否在 V1.1 暴露到 UI？
 6. **CTA / DataManager 外部包**：V1.1 是否只保证本仓库 Alpha 策略管理路径，CTA 明确延后？（本规格默认：**延后**，见 §3.4.4）
 7. **微信推送**（已拍板）：V1.1 保留配置项（独立 `wechat_setting.json`）与文档说明，异步发送与扫码绑定放到 V1.2。
@@ -420,3 +449,4 @@
 | 2026-12-15 | 增加「替换桌面 Qt 功能 / 无 Qt 可运行」为 V1.1 硬性需求：§3.4 对照表、A0 工作项、依赖可选化与 Qt 退役策略；交易壳 Must 上收至 V1.1 |
 | 2026-12-16 | 补齐 V1.1 Must 缺口：A0.2 网关断开、A0.6 合约查询、单笔撤单/平仓回填、活动委托、微信推送配置、策略导入、回测产物下载与逐日表、合约参数校验；A1.4 撮合规则可配置化并记录市场假设；§3.4 全部勾选 |
 | 2026-12-27 | 新增交易接口目录：25 个官方接口的品种、平台、安装包与连接说明，交易页按需「添加」并自动安装、立即注册；启动时自动注册全部已安装接口包；连接前校验接口已添加并保存 `connect_<接口名小写>.json` |
+| 2026-12-27 | P0 安全与调度加固：回测进度按用户定向推送；写接口统一校验账号角色（`viewer` 只读、首个账号 `admin`）；交易操作审计（不记录连接凭据）；`VNPY_WEB_TOKEN_SECRET` 占位值随机化；移除 `/api/auth/decode`；回测 FIFO 排队、排队位置广播、排队上限与任务 TTL 清理；更新 L0 状态与 B15–B17 |

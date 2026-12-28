@@ -2,11 +2,24 @@
 Configuration of the web service.
 """
 
+import logging
 import os
+import secrets
 from pathlib import Path
 from functools import lru_cache
 
 from pydantic import BaseModel
+
+
+logger = logging.getLogger(__name__)
+
+# Placeholder secrets are treated as unset, so a deployment can never
+# sign its session tokens with a public known value
+DEFAULT_SECRET_PLACEHOLDERS: set[str] = {
+    "",
+    "vnpy-web-default-secret",
+    "change-me-in-production",
+}
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -20,6 +33,28 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def resolve_token_secret() -> str:
+    """
+    Resolve the token secret from the environment.
+
+    When the environment does not provide a custom secret, a random per
+    process secret is generated, so the tokens can never be forged with
+    a hard coded default value. The price is that the sessions expire on
+    every restart, which is why production deployments must configure
+    VNPY_WEB_TOKEN_SECRET explicitly.
+    """
+    value: str = os.environ.get("VNPY_WEB_TOKEN_SECRET", "").strip()
+
+    if value not in DEFAULT_SECRET_PLACEHOLDERS:
+        return value
+
+    logger.warning(
+        "未设置有效的 VNPY_WEB_TOKEN_SECRET，本次启动将使用随机密钥，"
+        "服务重启后需要重新登录；生产环境请显式配置该环境变量"
+    )
+    return secrets.token_urlsafe(32)
+
+
 class WebConfig(BaseModel):
     """
     Runtime configuration of the web service.
@@ -29,7 +64,13 @@ class WebConfig(BaseModel):
     token_secret: str = "vnpy-web-default-secret"
     token_ttl: int = 24 * 3600
     trading_enabled: bool = False
+    live_confirm_ttl: float = 120.0
+    gateway_monitor_interval: float = 5.0
+    gateway_reconnect_delay: float = 2.0
+    gateway_reconnect_max_delay: float = 60.0
+    gateway_connect_grace: float = 15.0
     max_concurrent_backtests: int = 2
+    max_queued_backtests: int = 20
     backtest_timeout: int = 2 * 3600
     tick_interval: float = 0.1
     log_interval: float = 0.2
@@ -71,15 +112,27 @@ def get_config() -> WebConfig:
     if not data_root:
         data_root = str(Path.home().joinpath(".vntrader", "web"))
 
-    token_secret: str = os.environ.get("VNPY_WEB_TOKEN_SECRET", "")
-    if not token_secret:
-        token_secret = "vnpy-web-default-secret"
+    max_concurrent: int = int(os.environ.get("VNPY_WEB_MAX_BACKTESTS", 2))
 
     return WebConfig(
         data_root=Path(data_root),
-        token_secret=token_secret,
+        token_secret=resolve_token_secret(),
         token_ttl=int(os.environ.get("VNPY_WEB_TOKEN_TTL", 24 * 3600)),
         trading_enabled=_env_bool("VNPY_WEB_TRADING_ENABLED", False),
-        max_concurrent_backtests=int(os.environ.get("VNPY_WEB_MAX_BACKTESTS", 2)),
+        live_confirm_ttl=float(os.environ.get("VNPY_WEB_LIVE_CONFIRM_TTL", 120.0)),
+        gateway_monitor_interval=float(
+            os.environ.get("VNPY_WEB_GATEWAY_MONITOR_INTERVAL", 5.0)
+        ),
+        gateway_reconnect_delay=float(
+            os.environ.get("VNPY_WEB_GATEWAY_RECONNECT_DELAY", 2.0)
+        ),
+        gateway_reconnect_max_delay=float(
+            os.environ.get("VNPY_WEB_GATEWAY_RECONNECT_MAX_DELAY", 60.0)
+        ),
+        gateway_connect_grace=float(
+            os.environ.get("VNPY_WEB_GATEWAY_CONNECT_GRACE", 15.0)
+        ),
+        max_concurrent_backtests=max_concurrent,
+        max_queued_backtests=int(os.environ.get("VNPY_WEB_MAX_QUEUED_BACKTESTS", 20)),
         backtest_timeout=int(os.environ.get("VNPY_WEB_BACKTEST_TIMEOUT", 2 * 3600)),
     )

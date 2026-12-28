@@ -10,6 +10,7 @@ import multiprocessing
 import threading
 import time
 import uuid
+from collections import deque
 from datetime import datetime
 from multiprocessing.synchronize import Event as EventType
 from pathlib import Path
@@ -40,6 +41,9 @@ STATUS_RUNNING: str = "running"
 STATUS_FINISHED: str = "finished"
 STATUS_FAILED: str = "failed"
 STATUS_CANCELLED: str = "cancelled"
+
+# Statuses that never change again
+TERMINAL_STATUSES: set[str] = {STATUS_FINISHED, STATUS_FAILED, STATUS_CANCELLED}
 
 # Kinds of long running task
 KIND_BACKTEST: str = "backtest"
@@ -122,9 +126,15 @@ class BacktestTask:
         self.cancelled: bool = False
         # Whether this task currently occupies a concurrency slot
         self.slot_held: bool = False
+        # Position in the pending queue, 0 when not waiting
+        self.queue_position: int = 0
 
         self.started_at: float = 0.0
+        self.finished_at: float = 0.0
         self.timeout: int = 0
+
+        # Launch arguments kept for a pending task until a slot is free
+        self._launch_args: tuple[Any, dict[str, Any], str] | None = None
 
     def snapshot(self) -> dict[str, Any]:
         """
@@ -142,6 +152,7 @@ class BacktestTask:
             "error": self.error,
             "completed": self.completed,
             "total": self.total,
+            "queue_position": self.queue_position,
         }
 
 
@@ -150,17 +161,27 @@ class BacktestService:
     Schedule and track the backtest tasks of the web service.
     """
 
-    def __init__(self, max_concurrent: int = 2, timeout: int = 2 * 3600) -> None:
+    def __init__(
+        self,
+        max_concurrent: int = 2,
+        timeout: int = 2 * 3600,
+        max_queued: int = 20,
+        task_ttl: float = 3600
+    ) -> None:
         """
         Constructor.
         """
         self.tasks: dict[str, BacktestTask] = {}
-        self.max_concurrent: int = max_concurrent
+        self.max_concurrent: int = max(1, int(max_concurrent))
+        self.max_queued: int = max(0, int(max_queued))
         self.timeout: int = timeout
-        # A threading semaphore is used because the slot must stay held
-        # until the worker process finishes, which is tracked by a
-        # background reader thread rather than an asyncio task.
-        self.semaphore: threading.Semaphore = threading.Semaphore(max_concurrent)
+        self.task_ttl: float = float(task_ttl)
+        # A threading lock protects the slots and the pending queue, because
+        # the slot must stay held until the worker process finishes, which is
+        # tracked by a background reader thread rather than an asyncio task.
+        self._lock: threading.Lock = threading.Lock()
+        self._active_slots: int = 0
+        self._pending: deque[BacktestTask] = deque()
         self.loop: asyncio.AbstractEventLoop | None = None
 
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
@@ -173,27 +194,94 @@ class BacktestService:
         """
         Return a specific task.
         """
+        self._purge_expired()
         return self.tasks.get(task_id)
 
     def list_tasks(self, user_id: str) -> list[dict[str, Any]]:
         """
         Return the tasks of a specific user.
         """
-        return [
-            task.snapshot()
-            for task in self.tasks.values()
-            if task.user_id == user_id
-        ]
+        # Drop the finished tasks first, so a long running service does not
+        # keep the snapshots of every historical task forever
+        self._purge_expired()
+
+        with self._lock:
+            tasks: list[BacktestTask] = [
+                task for task in self.tasks.values()
+                if task.user_id == user_id
+            ]
+
+        return [task.snapshot() for task in tasks]
+
+    def _purge_expired(self) -> None:
+        """
+        Remove the finished tasks whose retention time has expired.
+        """
+        if self.task_ttl <= 0:
+            return
+
+        now: float = time.monotonic()
+
+        with self._lock:
+            expired: list[str] = [
+                task_id
+                for task_id, task in self.tasks.items()
+                if task.finished_at and now - task.finished_at > self.task_ttl
+            ]
+
+            for task_id in expired:
+                self.tasks.pop(task_id, None)
+
+    def _reindex_pending_locked(self) -> list[BacktestTask]:
+        """
+        Refresh the queue position and message of the pending tasks.
+
+        The caller must hold the lock and notify the returned tasks once the
+        lock has been released.
+        """
+        updated: list[BacktestTask] = []
+
+        for index, task in enumerate(self._pending, start=1):
+            if task.queue_position == index:
+                continue
+
+            task.queue_position = index
+            task.message = f"排队中（第{index}位）"
+            updated.append(task)
+
+        return updated
 
     def release_slot(self, task: BacktestTask) -> None:
         """
         Release the concurrency slot held by a finished task.
-        """
-        if not task.slot_held:
-            return
 
-        task.slot_held = False
-        self.semaphore.release()
+        The freed slot is handed to the first pending task in arrival order.
+        """
+        next_task: BacktestTask | None = None
+        next_args: tuple[Any, dict[str, Any], str] | None = None
+        updated: list[BacktestTask] = []
+
+        with self._lock:
+            if not task.slot_held:
+                return
+
+            task.slot_held = False
+            self._active_slots = max(0, self._active_slots - 1)
+
+            if self._pending:
+                next_task = self._pending.popleft()
+                self._active_slots += 1
+                next_task.slot_held = True
+                next_task.queue_position = 0
+                next_args = next_task._launch_args
+                next_task._launch_args = None
+                updated = self._reindex_pending_locked()
+
+        for pending_task in updated:
+            self.notify(pending_task)
+
+        if next_task is not None and next_args is not None:
+            self._launch_queued(next_task, next_args)
 
     def resolve_lab_path(self, user_id: str, request: dict[str, Any]) -> str:
         """
@@ -223,45 +311,37 @@ class BacktestService:
         source: str = engine.read_source(request["name"])
         assert_safe(source, f"{request['name']}.py")
 
-        task: BacktestTask = await self._create_task(
+        # Validate before queueing, so an invalid request fails immediately
+        lab_path: str = self.resolve_lab_path(user_id, request)
+        validate_contract_settings(lab_path, request["vt_symbols"])
+
+        timeout: int = int(request["timeout"]) if request.get("timeout") else self.timeout
+        task: BacktestTask = self._new_task(
             user_id,
             request["name"],
-            KIND_BACKTEST
+            KIND_BACKTEST,
+            timeout
         )
 
-        if request.get("timeout"):
-            task.timeout = int(request["timeout"])
+        payload: dict[str, Any] = build_payload(
+            user_id=user_id,
+            name=request["name"],
+            lab_path=lab_path,
+            vt_symbols=request["vt_symbols"],
+            interval=request["interval"],
+            start=request["start"],
+            end=request["end"],
+            signal_name=request.get("signal_name", ""),
+            setting=request.get("setting", {}),
+            capital=request.get("capital", 1_000_000),
+            risk_free=request.get("risk_free", 0),
+            annual_days=request.get("annual_days", 240),
+            benchmark_symbol=request.get("benchmark_symbol", ""),
+            base_path=str(get_user_strategy_manager_path(user_id)),
+            lab_name=str(request.get("lab_name", "") or "")
+        )
 
-        try:
-            lab_path: str = self.resolve_lab_path(user_id, request)
-            validate_contract_settings(lab_path, request["vt_symbols"])
-
-            payload: dict[str, Any] = build_payload(
-                user_id=user_id,
-                name=request["name"],
-                lab_path=lab_path,
-                vt_symbols=request["vt_symbols"],
-                interval=request["interval"],
-                start=request["start"],
-                end=request["end"],
-                signal_name=request.get("signal_name", ""),
-                setting=request.get("setting", {}),
-                capital=request.get("capital", 1_000_000),
-                risk_free=request.get("risk_free", 0),
-                annual_days=request.get("annual_days", 240),
-                benchmark_symbol=request.get("benchmark_symbol", ""),
-                base_path=str(get_user_strategy_manager_path(user_id)),
-                lab_name=str(request.get("lab_name", "") or "")
-            )
-
-            self._launch(task, backtest_worker_entry, payload, "正在启动回测")
-
-            return task.snapshot()
-        except Exception:
-            self.release_slot(task)
-            task.status = STATUS_FAILED
-            task.message = "回测启动失败"
-            raise
+        return self._submit(task, backtest_worker_entry, payload, "正在启动回测")
 
     async def start_optimization(
         self,
@@ -278,68 +358,133 @@ class BacktestService:
         source: str = engine.read_source(request["name"])
         assert_safe(source, f"{request['name']}.py")
 
-        task: BacktestTask = await self._create_task(
+        lab_path: str = self.resolve_lab_path(user_id, request)
+        validate_contract_settings(lab_path, request["vt_symbols"])
+
+        task: BacktestTask = self._new_task(
             user_id,
             request["name"],
-            KIND_OPTIMIZATION
+            KIND_OPTIMIZATION,
+            self.timeout
         )
 
-        try:
-            lab_path: str = self.resolve_lab_path(user_id, request)
-            validate_contract_settings(lab_path, request["vt_symbols"])
+        payload: dict[str, Any] = build_optimization_payload(
+            user_id=user_id,
+            name=request["name"],
+            lab_path=lab_path,
+            vt_symbols=request["vt_symbols"],
+            interval=request["interval"],
+            start=request["start"],
+            end=request["end"],
+            signal_name=request.get("signal_name", ""),
+            setting=request.get("setting", {}),
+            capital=request.get("capital", 1_000_000),
+            risk_free=request.get("risk_free", 0),
+            annual_days=request.get("annual_days", 240),
+            benchmark_symbol=request.get("benchmark_symbol", ""),
+            base_path=str(get_user_strategy_manager_path(user_id)),
+            target_name=request["target_name"],
+            params=request["params"],
+            optimization_id=task.optimization_id,
+            lab_name=str(request.get("lab_name", "") or "")
+        )
 
-            payload: dict[str, Any] = build_optimization_payload(
-                user_id=user_id,
-                name=request["name"],
-                lab_path=lab_path,
-                vt_symbols=request["vt_symbols"],
-                interval=request["interval"],
-                start=request["start"],
-                end=request["end"],
-                signal_name=request.get("signal_name", ""),
-                setting=request.get("setting", {}),
-                capital=request.get("capital", 1_000_000),
-                risk_free=request.get("risk_free", 0),
-                annual_days=request.get("annual_days", 240),
-                benchmark_symbol=request.get("benchmark_symbol", ""),
-                base_path=str(get_user_strategy_manager_path(user_id)),
-                target_name=request["target_name"],
-                params=request["params"],
-                optimization_id=task.optimization_id,
-                lab_name=str(request.get("lab_name", "") or "")
-            )
+        return self._submit(task, optimization_worker_entry, payload, "正在启动参数优化")
 
-            self._launch(task, optimization_worker_entry, payload, "正在启动参数优化")
-
-            return task.snapshot()
-        except Exception:
-            self.release_slot(task)
-            task.status = STATUS_FAILED
-            task.message = "参数优化启动失败"
-            raise
-
-    async def _create_task(
+    def _new_task(
         self,
         user_id: str,
         name: str,
-        kind: str
+        kind: str,
+        timeout: int
     ) -> BacktestTask:
         """
-        Wait for a free concurrency slot and register a new task.
+        Build the state of a task before it is registered.
         """
-        while not self.semaphore.acquire(blocking=False):
-            await asyncio.sleep(0.05)
-
         task_id: str = uuid.uuid4().hex
         task: BacktestTask = BacktestTask(task_id, user_id, name, kind)
-        task.slot_held = True
-        task.timeout = self.timeout
+        task.timeout = timeout
 
         if kind == KIND_OPTIMIZATION:
             task.optimization_id = uuid.uuid4().hex[:12]
 
-        self.tasks[task_id] = task
         return task
+
+    def _submit(
+        self,
+        task: BacktestTask,
+        target: Any,
+        payload: dict[str, Any],
+        message: str
+    ) -> dict[str, Any]:
+        """
+        Start a task in a free slot or append it to the pending queue.
+
+        A queued task returns immediately with its queue position, so the
+        request never blocks while an earlier task is still running.
+        """
+        self._purge_expired()
+
+        with self._lock:
+            if self._active_slots < self.max_concurrent:
+                self._active_slots += 1
+                task.slot_held = True
+            else:
+                if len(self._pending) >= self.max_queued:
+                    raise ValueError(
+                        f"排队任务过多（最多{self.max_queued}个），请稍后再试"
+                    )
+
+                task.status = STATUS_PENDING
+                task.queue_position = len(self._pending) + 1
+                task.message = f"排队中（第{task.queue_position}位）"
+                task._launch_args = (target, payload, message)
+                self._pending.append(task)
+
+            self.tasks[task.task_id] = task
+
+        if task.slot_held:
+            try:
+                self._launch(task, target, payload, message)
+            except Exception:
+                self.release_slot(task)
+                task.status = STATUS_FAILED
+                task.message = "回测启动失败" if task.kind == KIND_BACKTEST else "参数优化启动失败"
+                task.finished_at = time.monotonic()
+                self.notify(task)
+                raise
+        else:
+            self.notify(task)
+
+        return task.snapshot()
+
+    def _launch_queued(
+        self,
+        task: BacktestTask,
+        args: tuple[Any, dict[str, Any], str]
+    ) -> None:
+        """
+        Launch a pending task that has just been granted a slot.
+        """
+        if task.cancelled:
+            task.status = STATUS_CANCELLED
+            task.message = "已取消"
+            task.finished_at = time.monotonic()
+            self.notify(task)
+            self.release_slot(task)
+            return
+
+        target, payload, message = args
+
+        try:
+            self._launch(task, target, payload, message)
+        except Exception as e:
+            task.error = str(e)
+            task.status = STATUS_FAILED
+            task.message = "回测启动失败" if task.kind == KIND_BACKTEST else "参数优化启动失败"
+            task.finished_at = time.monotonic()
+            self.notify(task)
+            self.release_slot(task)
 
     def _launch(
         self,
@@ -369,12 +514,17 @@ class BacktestService:
 
         task.process.start()
 
+        if task.cancelled and task.stop_event:
+            task.stop_event.set()
+
         task.reader = threading.Thread(
             target=self.read_messages,
             args=(task,),
             daemon=True
         )
         task.reader.start()
+
+        self.notify(task)
 
     def read_messages(self, task: BacktestTask) -> None:
         """
@@ -440,6 +590,9 @@ class BacktestService:
                     self.notify(task)
                     break
         finally:
+            if task.status in TERMINAL_STATUSES and not task.finished_at:
+                task.finished_at = time.monotonic()
+
             self.release_slot(task)
 
     def _check_timeout(self, task: BacktestTask) -> bool:
@@ -476,9 +629,12 @@ class BacktestService:
 
     def notify(self, task: BacktestTask) -> None:
         """
-        Forward the task state to the websocket clients.
+        Forward the task state to the websocket subscribers of its owner.
+
+        The progress carries the strategy name and the run id, so it must
+        never reach the subscribers of another user.
         """
-        if not self.loop:
+        if not self.loop or self.loop.is_closed():
             return
 
         from ..core.runtime import get_runtime
@@ -500,24 +656,54 @@ class BacktestService:
             "error": task.error,
             "completed": task.completed,
             "total": task.total,
+            "queue_position": task.queue_position,
         }
 
-        self.loop.call_soon_threadsafe(runtime.hub.broadcast, message)
+        try:
+            self.loop.call_soon_threadsafe(
+                runtime.hub.broadcast_to_user,
+                task.user_id,
+                message
+            )
+        except RuntimeError:
+            pass
 
     def cancel(self, task_id: str) -> bool:
         """
-        Request the cancellation of a running task.
+        Request the cancellation of a pending or running task.
         """
         task: BacktestTask | None = self.tasks.get(task_id)
 
         if task is None:
             return False
 
-        if task.status in {STATUS_FINISHED, STATUS_FAILED, STATUS_CANCELLED}:
-            return False
+        updated: list[BacktestTask] = []
+        cancelled_in_queue: bool = False
 
-        task.cancelled = True
-        task.message = "正在取消"
+        with self._lock:
+            if task.status in TERMINAL_STATUSES:
+                return False
+
+            if task in self._pending:
+                self._pending.remove(task)
+                task.cancelled = True
+                task.status = STATUS_CANCELLED
+                task.message = "已取消排队"
+                task.queue_position = 0
+                task.finished_at = time.monotonic()
+                updated = self._reindex_pending_locked()
+                cancelled_in_queue = True
+            else:
+                task.cancelled = True
+                task.message = "正在取消"
+
+        if cancelled_in_queue:
+            self.notify(task)
+
+            for pending_task in updated:
+                self.notify(pending_task)
+
+            return True
 
         if task.stop_event:
             task.stop_event.set()
@@ -526,9 +712,22 @@ class BacktestService:
 
     def cleanup(self) -> None:
         """
-        Terminate the tasks that are still running.
+        Terminate the running tasks and cancel the pending ones.
         """
-        for task in self.tasks.values():
+        with self._lock:
+            pending: list[BacktestTask] = list(self._pending)
+            self._pending.clear()
+
+            for task in pending:
+                task.cancelled = True
+                task.status = STATUS_CANCELLED
+                task.message = "服务关闭，排队任务已取消"
+                task.queue_position = 0
+                task.finished_at = time.monotonic()
+
+            tasks: list[BacktestTask] = list(self.tasks.values())
+
+        for task in tasks:
             if task.process and task.process.is_alive():
                 task.process.terminate()
             self.release_slot(task)
